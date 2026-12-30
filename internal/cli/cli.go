@@ -1,0 +1,366 @@
+// Package cli 实现 conch 的命令行子命令与 M0 交互式纯文本登录入口。
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"conch/internal/crypto"
+	"conch/internal/sshx"
+	"conch/internal/store"
+	"conch/internal/term"
+)
+
+const usage = `conch — 海螺：命令行 SSH 连接管理器
+
+用法:
+  conch                                          显示服务器列表并输入序号登录
+  conch add <name> --host <host> --user <user> [选项]
+  conch ls                                       列出所有服务器
+  conch rm <name>                                删除指定服务器
+  conch help                                     显示本帮助
+
+add 选项:
+  --host <host>        主机地址（必填）
+  --port <port>        SSH 端口（默认 22）
+  --user <user>        用户名（必填）
+  --group <group>      分组名（可选，默认未分组）
+  --password           在终端隐藏输入密码
+  --password-stdin     从标准输入读取密码（适合脚本/管道）
+  --identity <path>    私钥路径（可选）
+  --note <note>        备注（可选）
+`
+
+// Run 是 CLI 入口：无参数进入纯文本列表与序号登录。
+func Run(args []string) error {
+	if len(args) == 0 {
+		return runInteractive()
+	}
+	switch args[0] {
+	case "add":
+		return runAdd(args[1:])
+	case "ls", "list":
+		return runList()
+	case "rm", "delete":
+		return runRemove(args[1:])
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return nil
+	default:
+		return fmt.Errorf("未知子命令 %q\n\n%s", args[0], usage)
+	}
+}
+
+func openDB() (*store.DB, error) {
+	path, err := store.DefaultPath()
+	if err != nil {
+		return nil, err
+	}
+	return store.Open(path)
+}
+
+func runAdd(args []string) error {
+	fs := flag.NewFlagSet("add", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	var host, user, group, identity, note string
+	var port int
+	var passwordPrompt, passwordStdin bool
+	fs.StringVar(&host, "host", "", "主机地址")
+	fs.IntVar(&port, "port", 22, "SSH 端口")
+	fs.StringVar(&user, "user", "", "用户名")
+	fs.StringVar(&group, "group", "", "分组名")
+	fs.BoolVar(&passwordPrompt, "password", false, "隐藏输入密码")
+	fs.BoolVar(&passwordStdin, "password-stdin", false, "从标准输入读取密码")
+	fs.StringVar(&identity, "identity", "", "私钥路径")
+	fs.StringVar(&note, "note", "", "备注")
+
+	name, flagArgs := splitAddArgs(args)
+	if err := fs.Parse(flagArgs); err != nil {
+		return fmt.Errorf("参数错误: %w", err)
+	}
+	if fs.NArg() != 0 || strings.TrimSpace(name) == "" {
+		return errors.New("用法: conch add <name> --host <host> --user <user> [选项]")
+	}
+	if passwordPrompt && passwordStdin {
+		return errors.New("--password 与 --password-stdin 不能同时使用")
+	}
+	name = strings.TrimSpace(name)
+
+	var password string
+	var havePassword bool
+	if passwordPrompt {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return errors.New("--password 需要在交互式终端中使用；脚本请改用 --password-stdin")
+		}
+		pw, err := readHidden("请输入密码（输入不回显）: ")
+		if err != nil {
+			return err
+		}
+		if pw == "" {
+			return errors.New("密码不能为空")
+		}
+		password, havePassword = pw, true
+	} else if passwordStdin {
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("读取标准输入密码失败: %w", err)
+		}
+		pw := strings.TrimRight(string(data), "\r\n")
+		if pw == "" {
+			return errors.New("从标准输入读取到的密码为空")
+		}
+		password, havePassword = pw, true
+	}
+
+	var blob []byte
+	if havePassword {
+		key, err := crypto.LoadOrCreateMasterKey()
+		if err != nil {
+			return err
+		}
+		c, err := crypto.New(key)
+		if err != nil {
+			return err
+		}
+		blob, err = c.Encrypt(password)
+		if err != nil {
+			return fmt.Errorf("加密密码失败: %w", err)
+		}
+	}
+
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	srv := &store.Server{
+		Name:      name,
+		GroupName: group,
+		Host:      host,
+		Port:      port,
+		Username:  user,
+		Password:  blob,
+		Identity:  identity,
+		Note:      note,
+	}
+	if err := db.CreateServer(srv); err != nil {
+		if errors.Is(err, store.ErrDuplicateName) {
+			return fmt.Errorf("服务器 %q 已存在", name)
+		}
+		return err
+	}
+	fmt.Printf("已添加服务器: %s\n", srv.Name)
+	return nil
+}
+
+var addValueFlags = map[string]bool{
+	"host": true, "port": true, "user": true, "group": true,
+	"identity": true, "note": true,
+}
+
+// splitAddArgs 允许名称出现在选项之前或之后（标准 flag 包只解析首个非选项参数之前的选项）。
+func splitAddArgs(args []string) (name string, flagArgs []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flagArgs = append(flagArgs, a)
+			trimmed := strings.TrimLeft(a, "-")
+			if strings.Contains(trimmed, "=") {
+				continue
+			}
+			if addValueFlags[trimmed] && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+			continue
+		}
+		if name == "" {
+			name = a
+			continue
+		}
+		flagArgs = append(flagArgs, a)
+	}
+	return name, flagArgs
+}
+
+func runList() error {
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	list, err := db.ListServers()
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Println("暂无服务器记录，请使用 `conch add` 添加。")
+		return nil
+	}
+	printServerTable(os.Stdout, list)
+	return nil
+}
+
+func runRemove(args []string) error {
+	if len(args) != 1 {
+		return errors.New("用法: conch rm <name>")
+	}
+	name := strings.TrimSpace(args[0])
+	if name == "" {
+		return errors.New("用法: conch rm <name>")
+	}
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := db.DeleteServerByName(name); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("服务器 %q 不存在", name)
+		}
+		return err
+	}
+	fmt.Printf("已删除服务器: %s\n", name)
+	return nil
+}
+
+func printServerTable(w io.Writer, list []*store.Server) {
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "序号\t名称\t分组\t主机\t端口\t用户名\t密码\t备注")
+	for i, s := range list {
+		group := s.GroupName
+		if group == "" {
+			group = "(未分组)"
+		}
+		password := "-"
+		if len(s.Password) > 0 {
+			password = "******"
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+			i+1, s.Name, group, s.Host, s.Port, s.Username, password, s.Note)
+	}
+	_ = tw.Flush()
+}
+
+func runInteractive() error {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return errors.New("无参数启动需要在交互式终端中运行；非交互环境请使用 conch ls / add / rm")
+	}
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	list, err := db.ListServers()
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Println("暂无服务器记录，请先使用 `conch add` 添加。")
+		return nil
+	}
+
+	fmt.Println("服务器列表:")
+	printServerTable(os.Stdout, list)
+
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		fmt.Printf("请输入序号登录（1-%d，q 退出）: ", len(list))
+		line, err := reader.ReadString('\n')
+		if err != nil && len(line) == 0 {
+			fmt.Println()
+			return nil
+		}
+		ans := strings.TrimSpace(line)
+		if ans == "" {
+			continue
+		}
+		if ans == "q" || ans == "quit" || ans == "exit" {
+			return nil
+		}
+		idx, convErr := strconv.Atoi(ans)
+		if convErr != nil || idx < 1 || idx > len(list) {
+			fmt.Fprintln(os.Stderr, "无效序号，请重新输入。")
+			continue
+		}
+		srv := list[idx-1]
+		fmt.Printf("正在连接 %s（%s@%s:%d）...\n", srv.Name, srv.Username, srv.Host, srv.Port)
+		if err := LoginServer(db, srv); err != nil {
+			fmt.Fprintln(os.Stderr, "登录失败:", err)
+		}
+	}
+}
+
+// LoginServer 解密密码、完成认证与主机密钥校验，并进入 PTY 透传会话。
+func LoginServer(db *store.DB, srv *store.Server) error {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return errors.New("登录需要在交互式终端中运行")
+	}
+
+	var password string
+	if len(srv.Password) > 0 {
+		key, err := crypto.LoadOrCreateMasterKey()
+		if err != nil {
+			return err
+		}
+		c, err := crypto.New(key)
+		if err != nil {
+			return err
+		}
+		password, err = c.Decrypt(srv.Password)
+		if err != nil {
+			return fmt.Errorf("解密服务器 %q 的密码失败: %w", srv.Name, err)
+		}
+	}
+
+	addr := net.JoinHostPort(srv.Host, strconv.Itoa(srv.Port))
+	cfg := sshx.Config{
+		Host:       srv.Host,
+		Port:       srv.Port,
+		Username:   srv.Username,
+		Password:   password,
+		Identity:   srv.Identity,
+		Passphrase: promptPassphrase,
+		HostKeyCallback: sshx.HostKeyCallback(addr, db, func(addr, keyType, fingerprint string) (bool, error) {
+			return sshx.ReadConfirm(os.Stdin, os.Stderr, addr, keyType, fingerprint)
+		}),
+	}
+	client, err := sshx.Dial(context.Background(), cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = client.Close() }()
+
+	return sshx.RunShell(client.Client, os.Stdin, os.Stdout, os.Stderr)
+}
+
+func promptPassphrase(prompt string) (string, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return "", errors.New("当前不是交互式终端，无法读取私钥口令")
+	}
+	return readHidden(prompt)
+}
+
+func readHidden(prompt string) (string, error) {
+	fmt.Fprint(os.Stderr, prompt)
+	pw, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		return "", fmt.Errorf("读取隐藏输入失败: %w", err)
+	}
+	return string(pw), nil
+}
