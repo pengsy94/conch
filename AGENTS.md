@@ -32,6 +32,7 @@
 | [docs/agents/09-dev-verification.md](docs/agents/09-dev-verification.md) | 开发命令、测试优先级、手工验收清单 |
 | [docs/agents/10-milestones.md](docs/agents/10-milestones.md) | 里程碑规划与当前状态 |
 | [docs/agents/11-coding-conventions.md](docs/agents/11-coding-conventions.md) | 编码、日志、错误处理约定 |
+| [docs/agents/12-git-commit.md](docs/agents/12-git-commit.md) | Git 提交规范（类型、主题、一事一提交等） |
 
 ---
 
