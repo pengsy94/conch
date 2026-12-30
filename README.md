@@ -18,7 +18,7 @@
 
 ## 当前状态
 
-项目处于初始化阶段，尚未开始编码。设计约束、方案与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
+M0 已实现：`add` / `ls` / `rm` CLI、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、纯文本列表 + 序号登录、PTY 透传与窗口尺寸同步、跨平台构建检查。真实服务器上的 vim / 中文 / resize 手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
 
 > **说明**：TUI 指终端内的字符界面（Terminal User Interface），需在终端中启动（Windows 推荐 Windows Terminal，macOS 用 iTerm2 / Terminal），不是桌面 GUI 程序。
 
@@ -57,7 +57,7 @@ GOOS=windows GOARCH=amd64 go build -o conch.exe ./cmd/conch
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| M0 | `add` CLI 写记录；纯文本列表 + 序号登录；PTY 透传；vim 可用 | 未开始 |
+| M0 | `add` CLI 写记录；纯文本列表 + 序号登录；PTY 透传；vim 可用 | 已完成（待真机验收） |
 | M1 | bubbletea 完整 TUI（分组/折叠/搜索/滚动、增删改表单）；密码加密 + keyring；known_hosts 入库 | 未开始 |
 | M2a | `put` / `get` 单文件 + 进度条 + 覆盖确认 | 未开始 |
 | M2b | `-r` 递归、多文件、keepalive、Windows 实测、打包 | 未开始 |
