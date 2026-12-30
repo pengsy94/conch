@@ -1,0 +1,38 @@
+# 构建产物
+/conch
+/conch.exe
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go 测试与覆盖率产物
+*.test
+*.out
+coverage.*
+
+# 本地数据库与日志（运行时位于用户配置目录，避免误提交）
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+
+# 环境变量与密钥
+.env
+.env.*
+*.pem
+*.key
+
+# 编辑器与 IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# 操作系统
+.DS_Store
+Thumbs.db
