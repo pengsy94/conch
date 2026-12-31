@@ -18,7 +18,7 @@
 
 ## 当前状态
 
-M1 已实现：`add` / `ls` / `rm` CLI、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、bubbletea 完整 TUI（分组 / 折叠 / 实时搜索 / 滚动、新增 / 编辑 / 删除表单，密码掩码、删除二次确认）、PTY 透传与窗口尺寸同步、跨平台构建检查。真实服务器上的 vim / 中文 / resize 以及 TUI 交互手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
+M2b 已实现：`add` / `ls` / `rm` CLI、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、bubbletea 完整 TUI（分组 / 折叠 / 实时搜索 / 滚动、新增 / 编辑 / 删除表单，密码掩码、删除二次确认）、PTY 透传与窗口尺寸同步、SFTP `put` / `get`（单文件、`-r` 递归、多文件、`ReadFrom` / `WriteTo` 流式传输、stderr 进度条、覆盖确认与 `-y`、跳过符号链接）、`Makefile` 三平台打包。真实服务器上的 vim / 中文 / resize、TUI 交互、SFTP 传输与 Windows 真机手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
 
 > **说明**：TUI 指终端内的字符界面（Terminal User Interface），需在终端中启动（Windows 推荐 Windows Terminal，macOS 用 iTerm2 / Terminal），不是桌面 GUI 程序。
 
@@ -48,6 +48,11 @@ GOOS=windows GOARCH=amd64 go build -o conch.exe ./cmd/conch
 ./conch add <name> --host <host> --user <user> [--port 22] [--group <group>] [--password]
 ./conch ls
 ./conch rm <name>
+./conch put <name> <local> [<local>...] <remote> [-r] [-y]
+./conch get <name> <remote> [<remote>...] <local> [-r] [-y]
+
+# 打包三平台产物到 dist/（darwin arm64/amd64、windows amd64）
+make dist
 ```
 
 ## 文档
@@ -65,8 +70,8 @@ GOOS=windows GOARCH=amd64 go build -o conch.exe ./cmd/conch
 |---|---|---|
 | M0 | `add` CLI 写记录；纯文本列表 + 序号登录；PTY 透传；vim 可用 | 已完成（待真机验收） |
 | M1 | bubbletea 完整 TUI（分组/折叠/搜索/滚动、增删改表单）；密码加密 + keyring；known_hosts 入库 | 已完成（待真机验收） |
-| M2a | `put` / `get` 单文件 + 进度条 + 覆盖确认 | 未开始 |
-| M2b | `-r` 递归、多文件、keepalive、Windows 实测、打包 | 未开始 |
+| M2a | `put` / `get` 单文件 + 进度条 + 覆盖确认 | 已完成（待真机验收） |
+| M2b | `-r` 递归、多文件、keepalive、Windows 实测、打包 | 已完成（Windows 实测/真机验收待补） |
 | M3 | TUI 双栏文件管理器 + 传输队列进度 | 未开始 |
 | M4 | 断点续传、并发队列、`~/.ssh/config` 导入、折叠状态持久化、鼠标滚轮等 | 可选 |
 
