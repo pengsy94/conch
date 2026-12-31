@@ -1,0 +1,41 @@
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X conch/internal/cli.Version=$(VERSION)
+DIST_DIR := dist
+TARGETS := darwin/arm64 darwin/amd64 windows/amd64
+
+.PHONY: build test vet check dist clean
+
+build:
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o conch ./cmd/conch
+
+test:
+	go test ./...
+
+vet:
+	go vet ./...
+
+check: vet test
+
+dist:
+	@mkdir -p $(DIST_DIR)
+	@for target in $(TARGETS); do \
+		os=$${target%/*}; \
+		arch=$${target#*/}; \
+		ext=""; \
+		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
+		name="conch_$(VERSION)_$${os}_$${arch}"; \
+		dir="$(DIST_DIR)/$$name"; \
+		mkdir -p "$$dir" || exit 1; \
+		echo "==> building $$name"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o "$$dir/conch$$ext" ./cmd/conch || exit 1; \
+		cp README.md LICENSE "$$dir/" || exit 1; \
+		if [ "$$os" = "windows" ]; then \
+			(cd $(DIST_DIR) && zip -qr "$$name.zip" "$$name") || exit 1; \
+		else \
+			tar -czf "$(DIST_DIR)/$$name.tar.gz" -C $(DIST_DIR) "$$name" || exit 1; \
+		fi; \
+	done
+	@ls -lh $(DIST_DIR)
+
+clean:
+	rm -rf $(DIST_DIR)

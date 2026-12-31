@@ -28,6 +28,9 @@ const usage = `conch — 海螺：命令行 SSH 连接管理器
   conch add <name> --host <host> --user <user> [选项]
   conch ls                                       列出所有服务器
   conch rm <name>                                删除指定服务器
+  conch put <name> <local> <remote> [-r] [-y]    上传文件或目录（多源时目标为目录）
+  conch get <name> <remote> <local> [-r] [-y]    下载文件或目录（多源时目标为目录）
+  conch version                                  显示版本
   conch help                                     显示本帮助
 
 add 选项:
@@ -53,6 +56,13 @@ func Run(args []string) error {
 		return runList()
 	case "rm", "delete":
 		return runRemove(args[1:])
+	case "put":
+		return runPut(args[1:])
+	case "get":
+		return runGet(args[1:])
+	case "version", "--version", "-v":
+		fmt.Printf("conch %s\n", Version)
+		return nil
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
@@ -288,25 +298,22 @@ func runTUI() error {
 	}
 }
 
-// LoginServer 解密密码、完成认证与主机密钥校验，并进入 PTY 透传会话。
-func LoginServer(db *store.DB, srv *store.Server) error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		return errors.New("登录需要在交互式终端中运行")
-	}
-
+// connectServer 解密密码、完成认证与主机密钥校验，返回可复用的 SSH 客户端。
+// 登录会话与 SFTP 传输共用同一套连接逻辑，不重复输入密码。
+func connectServer(db *store.DB, srv *store.Server) (*sshx.Client, error) {
 	var password string
 	if len(srv.Password) > 0 {
 		key, err := crypto.LoadOrCreateMasterKey()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		c, err := crypto.New(key)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		password, err = c.Decrypt(srv.Password)
 		if err != nil {
-			return fmt.Errorf("解密服务器 %q 的密码失败: %w", srv.Name, err)
+			return nil, fmt.Errorf("解密服务器 %q 的密码失败: %w", srv.Name, err)
 		}
 	}
 
@@ -322,7 +329,15 @@ func LoginServer(db *store.DB, srv *store.Server) error {
 			return sshx.ReadConfirm(os.Stdin, os.Stderr, addr, keyType, fingerprint)
 		}),
 	}
-	client, err := sshx.Dial(context.Background(), cfg)
+	return sshx.Dial(context.Background(), cfg)
+}
+
+// LoginServer 解密密码、完成认证与主机密钥校验，并进入 PTY 透传会话。
+func LoginServer(db *store.DB, srv *store.Server) error {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return errors.New("登录需要在交互式终端中运行")
+	}
+	client, err := connectServer(db, srv)
 	if err != nil {
 		return err
 	}
