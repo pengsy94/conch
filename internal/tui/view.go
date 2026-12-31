@@ -1,0 +1,381 @@
+package tui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
+)
+
+var (
+	styleTitle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+	styleMuted       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	styleGroup       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("4"))
+	styleCursor      = lipgloss.NewStyle().Reverse(true).Bold(true)
+	styleCursorGroup = lipgloss.NewStyle().Reverse(true).Bold(true).Foreground(lipgloss.Color("6"))
+	styleFilter      = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	styleSearch      = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)
+	styleStatus      = lipgloss.NewStyle().Foreground(lipgloss.Color("7")).Background(lipgloss.Color("236"))
+	styleError       = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
+	styleFocus       = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+	styleDialog      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
+)
+
+// View 渲染当前界面。
+func (a *App) View() string {
+	switch a.mode {
+	case modeForm:
+		return a.viewForm()
+	case modeConfirmDelete:
+		return a.viewDeleteConfirm()
+	default:
+		return a.viewList()
+	}
+}
+
+type colLayout struct {
+	showNote bool
+	nameW    int
+	hostW    int
+	userW    int
+	noteW    int
+}
+
+const (
+	portColWidth = 5
+	pwdColWidth  = 6
+)
+
+func newColLayout(width int) colLayout {
+	var l colLayout
+	const prefix = 2
+	if width >= 72 {
+		l.showNote = true
+		// 6 列 → 5 个两空格分隔
+		rem := width - prefix - 10 - portColWidth - pwdColWidth
+		if rem < 15 {
+			rem = 15
+		}
+		noteW := rem * 22 / 100
+		if noteW < 6 {
+			noteW = 6
+		}
+		if noteW > 20 {
+			noteW = 20
+		}
+		rest := rem - noteW
+		if rest < 9 {
+			rest = 9
+		}
+		l.noteW = noteW
+		l.nameW = rest * 38 / 100
+		if l.nameW < 3 {
+			l.nameW = 3
+		}
+		l.hostW = rest * 36 / 100
+		if l.hostW < 3 {
+			l.hostW = 3
+		}
+		l.userW = rest - l.nameW - l.hostW
+		if l.userW < 3 {
+			l.userW = 3
+			l.nameW = rest - l.hostW - l.userW
+			if l.nameW < 3 {
+				l.nameW = 3
+			}
+		}
+		return l
+	}
+	// 窄屏：隐藏备注列，5 列 → 4 个两空格分隔
+	rem := width - prefix - 8 - portColWidth - pwdColWidth
+	if rem < 9 {
+		rem = 9
+	}
+	l.nameW = rem * 42 / 100
+	if l.nameW < 3 {
+		l.nameW = 3
+	}
+	l.hostW = rem * 34 / 100
+	if l.hostW < 3 {
+		l.hostW = 3
+	}
+	l.userW = rem - l.nameW - l.hostW
+	if l.userW < 3 {
+		l.userW = 3
+	}
+	return l
+}
+
+func (a *App) viewList() string {
+	width := a.width
+	if width <= 0 {
+		width = 80
+	}
+	height := a.height
+	if height <= 0 {
+		height = 24
+	}
+	layout := newColLayout(width)
+
+	lines := make([]string, 0, height)
+	title := fmt.Sprintf("conch · 海螺  服务器 %d  分组 %d", len(a.servers), countGroups(a.rows))
+	lines = append(lines, styleTitle.Render(fitDisplay(title, width)))
+	lines = append(lines, styleMuted.Render(fitDisplay(a.columnHeader(layout), width)))
+
+	switch {
+	case a.mode == modeSearch:
+		lines = append(lines, styleSearch.Render(fitDisplay("/ "+a.filter+"█", width)))
+	case a.filter != "":
+		lines = append(lines, styleFilter.Render(fitDisplay(fmt.Sprintf("过滤: %s（Esc 清空）", a.filter), width)))
+	default:
+		lines = append(lines, styleMuted.Render(fitDisplay("按 / 实时搜索", width)))
+	}
+
+	listHeight := a.visibleHeight()
+	rendered := 0
+	if len(a.rows) == 0 {
+		placeholder := "  暂无服务器，按 a 新增"
+		if a.filter != "" || a.mode == modeSearch {
+			placeholder = "  无匹配"
+		}
+		lines = append(lines, styleMuted.Render(fitDisplay(placeholder, width)))
+		rendered = 1
+	} else {
+		end := a.offset + listHeight
+		if end > len(a.rows) {
+			end = len(a.rows)
+		}
+		for i := a.offset; i < end; i++ {
+			lines = append(lines, a.renderRow(i, layout, width))
+			rendered++
+		}
+	}
+	for rendered < listHeight {
+		lines = append(lines, "")
+		rendered++
+	}
+
+	footer := a.footerText()
+	lines = append(lines, styleStatus.Render(padDisplay(footer, width)))
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func countGroups(rows []Row) int {
+	n := 0
+	for _, r := range rows {
+		if r.Kind == RowKindGroup {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *App) columnHeader(layout colLayout) string {
+	cols := []string{
+		padDisplay("名称", layout.nameW),
+		padDisplay("主机", layout.hostW),
+		padDisplay("端口", portColWidth),
+		padDisplay("用户名", layout.userW),
+		padDisplay("密码", pwdColWidth),
+	}
+	line := "  " + strings.Join(cols, "  ")
+	if layout.showNote {
+		line += "  " + padDisplay("备注", layout.noteW)
+	}
+	return line
+}
+
+func (a *App) renderRow(index int, layout colLayout, width int) string {
+	row := a.rows[index]
+	prefix := "  "
+	if index == a.cursor {
+		prefix = "> "
+	}
+	var plain string
+	if row.Kind == RowKindGroup {
+		icon := "▾"
+		if row.Group.Collapsed {
+			icon = "▸"
+		}
+		name := row.Group.Name
+		if name == "" {
+			name = "未分组"
+		}
+		plain = fmt.Sprintf("%s%s %s (%d)", prefix, icon, sanitizeCell(name), row.Group.Count)
+	} else {
+		s := row.Server
+		password := "-"
+		if len(s.Password) > 0 {
+			password = "******"
+		}
+		cols := []string{
+			padDisplay(sanitizeCell(s.Name), layout.nameW),
+			padDisplay(sanitizeCell(s.Host), layout.hostW),
+			padDisplay(strconv.Itoa(s.Port), portColWidth),
+			padDisplay(sanitizeCell(s.Username), layout.userW),
+			padDisplay(password, pwdColWidth),
+		}
+		plain = prefix + strings.Join(cols, "  ")
+		if layout.showNote {
+			plain += "  " + padDisplay(sanitizeCell(s.Note), layout.noteW)
+		}
+	}
+	plain = fitDisplay(plain, width)
+
+	if index == a.cursor {
+		full := padDisplay(plain, width)
+		if row.Kind == RowKindGroup {
+			return styleCursorGroup.Render(full)
+		}
+		return styleCursor.Render(full)
+	}
+	if row.Kind == RowKindGroup {
+		return styleGroup.Render(plain)
+	}
+	return plain
+}
+
+func (a *App) footerText() string {
+	if a.status != "" {
+		return " " + a.status
+	}
+	if a.mode == modeSearch {
+		return " 输入关键字实时过滤 · Enter 确认 · Esc 清空并退出"
+	}
+	if row, ok := a.currentRow(); ok {
+		if row.Kind == RowKindGroup {
+			return " Space/Enter 折叠/展开 · ←→ 折叠/展开 · a 新增 · / 搜索 · q 退出"
+		}
+		return " Enter 登录 · e 编辑 · d 删除 · Space 折叠所在组 · a 新增 · / 搜索 · q 退出"
+	}
+	return " a 新增 · / 搜索 · q 退出"
+}
+
+func (a *App) viewForm() string {
+	width := a.width
+	if width <= 0 {
+		width = 80
+	}
+	height := a.height
+	if height <= 0 {
+		height = 24
+	}
+	f := a.form
+
+	title := "新增服务器"
+	if f.editing != nil {
+		title = "编辑服务器: " + f.editing.Name
+	}
+	lines := []string{styleTitle.Render(fitDisplay(title, width)), ""}
+
+	for i := range f.inputs {
+		label := padDisplay(formLabels[i], 10)
+		mark := "  "
+		if formField(i) == f.focus {
+			mark = "> "
+			lines = append(lines, styleFocus.Render(mark)+label+" "+f.inputs[i].View())
+		} else {
+			lines = append(lines, mark+label+" "+f.inputs[i].View())
+		}
+	}
+
+	hint := "尚无已有分组；可直接输入新分组名"
+	if len(f.groups) > 0 {
+		hint = "已有分组: " + strings.Join(f.groups, " / ")
+	}
+	lines = append(lines, "", styleMuted.Render(fitDisplay(hint, width)))
+	if f.errMsg != "" {
+		lines = append(lines, styleError.Render(fitDisplay("错误: "+f.errMsg, width)))
+	}
+	lines = append(lines, styleMuted.Render(fitDisplay(" Tab/↑↓ 切换字段 · Enter 保存 · Esc 取消", width)))
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (a *App) viewDeleteConfirm() string {
+	target := a.deleteTarget
+	if target == nil {
+		return ""
+	}
+	var body strings.Builder
+	fmt.Fprintf(&body, "确认删除服务器 %q 吗？\n\n", target.Name)
+	fmt.Fprintf(&body, "分组: %s\n主机: %s:%d\n用户名: %s\n\n",
+		displayGroup(target.GroupName), target.Host, target.Port, target.Username)
+	body.WriteString("该操作不可恢复。\n\n[y/Enter] 确认删除    [n/Esc] 取消")
+	return styleDialog.Render(body.String())
+}
+
+func displayGroup(name string) string {
+	if name == "" {
+		return "未分组"
+	}
+	return name
+}
+
+func sanitizeCell(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case r < 0x20:
+			return -1
+		default:
+			return r
+		}
+	}, s)
+}
+
+// truncateDisplay 按显示宽度截断，保证不劈坏 UTF-8 多字节字符。
+func truncateDisplay(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if runewidth.StringWidth(s) <= maxWidth {
+		return s
+	}
+	ellipsis := "…"
+	ellWidth := runewidth.StringWidth(ellipsis)
+	if ellWidth > maxWidth || ellWidth <= 0 {
+		ellipsis = "."
+		ellWidth = 1
+	}
+	if maxWidth <= ellWidth {
+		return ellipsis
+	}
+	var b strings.Builder
+	used := 0
+	limit := maxWidth - ellWidth
+	for _, r := range s {
+		rw := runewidth.RuneWidth(r)
+		if rw < 0 {
+			rw = 0
+		}
+		if used+rw > limit {
+			break
+		}
+		b.WriteRune(r)
+		used += rw
+	}
+	b.WriteString(ellipsis)
+	return b.String()
+}
+
+func fitDisplay(s string, width int) string {
+	return truncateDisplay(s, width)
+}
+
+func padDisplay(s string, width int) string {
+	t := truncateDisplay(s, width)
+	pad := width - runewidth.StringWidth(t)
+	if pad > 0 {
+		t += strings.Repeat(" ", pad)
+	}
+	return t
+}

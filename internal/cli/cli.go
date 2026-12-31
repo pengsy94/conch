@@ -1,4 +1,4 @@
-// Package cli 实现 conch 的命令行子命令与 M0 交互式纯文本登录入口。
+// Package cli 实现 conch 的命令行子命令与 TUI 登录入口。
 package cli
 
 import (
@@ -18,12 +18,13 @@ import (
 	"conch/internal/sshx"
 	"conch/internal/store"
 	"conch/internal/term"
+	"conch/internal/tui"
 )
 
 const usage = `conch — 海螺：命令行 SSH 连接管理器
 
 用法:
-  conch                                          显示服务器列表并输入序号登录
+  conch                                          打开 TUI 服务器列表，Enter 登录
   conch add <name> --host <host> --user <user> [选项]
   conch ls                                       列出所有服务器
   conch rm <name>                                删除指定服务器
@@ -40,10 +41,10 @@ add 选项:
   --note <note>        备注（可选）
 `
 
-// Run 是 CLI 入口：无参数进入纯文本列表与序号登录。
+// Run 是 CLI 入口：无参数进入 TUI 列表。
 func Run(args []string) error {
 	if len(args) == 0 {
-		return runInteractive()
+		return runTUI()
 	}
 	switch args[0] {
 	case "add":
@@ -255,9 +256,11 @@ func printServerTable(w io.Writer, list []*store.Server) {
 	_ = tw.Flush()
 }
 
-func runInteractive() error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return errors.New("无参数启动需要在交互式终端中运行；非交互环境请使用 conch ls / add / rm")
+// runTUI 循环运行 TUI 列表：选中服务器后退出 TUI（确保 alt screen 关闭），
+// 再进入 raw 模式的 PTY 会话；shell 退出后回到 TUI 列表。
+func runTUI() error {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return errors.New("conch 的 TUI 需要在交互式终端中运行；非交互环境请使用 conch ls / add / rm")
 	}
 	db, err := openDB()
 	if err != nil {
@@ -265,42 +268,22 @@ func runInteractive() error {
 	}
 	defer func() { _ = db.Close() }()
 
-	list, err := db.ListServers()
-	if err != nil {
-		return err
-	}
-	if len(list) == 0 {
-		fmt.Println("暂无服务器记录，请先使用 `conch add` 添加。")
-		return nil
-	}
-
-	fmt.Println("服务器列表:")
-	printServerTable(os.Stdout, list)
-
-	reader := bufio.NewReader(os.Stdin)
 	for {
-		fmt.Printf("请输入序号登录（1-%d，q 退出）: ", len(list))
-		line, err := reader.ReadString('\n')
-		if err != nil && len(line) == 0 {
-			fmt.Println()
+		selected, err := tui.Run(db)
+		if err != nil {
+			return err
+		}
+		if selected == nil {
 			return nil
 		}
-		ans := strings.TrimSpace(line)
-		if ans == "" {
-			continue
-		}
-		if ans == "q" || ans == "quit" || ans == "exit" {
-			return nil
-		}
-		idx, convErr := strconv.Atoi(ans)
-		if convErr != nil || idx < 1 || idx > len(list) {
-			fmt.Fprintln(os.Stderr, "无效序号，请重新输入。")
-			continue
-		}
-		srv := list[idx-1]
-		fmt.Printf("正在连接 %s（%s@%s:%d）...\n", srv.Name, srv.Username, srv.Host, srv.Port)
-		if err := LoginServer(db, srv); err != nil {
+		fmt.Printf("正在连接 %s（%s@%s:%d）...\n", selected.Name, selected.Username, selected.Host, selected.Port)
+		if err := LoginServer(db, selected); err != nil {
 			fmt.Fprintln(os.Stderr, "登录失败:", err)
+			fmt.Fprint(os.Stderr, "按回车返回服务器列表...")
+			reader := bufio.NewReader(os.Stdin)
+			if _, readErr := reader.ReadString('\n'); readErr != nil {
+				return nil
+			}
 		}
 	}
 }

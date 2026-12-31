@@ -145,6 +145,46 @@ func TestListServersOrdering(t *testing.T) {
 	}
 }
 
+func TestUpdateServer(t *testing.T) {
+	db := openTestDB(t)
+	s := &Server{Name: "old", GroupName: "g1", Host: "h1", Port: 22, Username: "u1", Password: []byte("enc1"), Note: "n1"}
+	if err := db.CreateServer(s); err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+	other := &Server{Name: "taken", Host: "h", Port: 22, Username: "u"}
+	if err := db.CreateServer(other); err != nil {
+		t.Fatalf("CreateServer other: %v", err)
+	}
+
+	upd := &Server{ID: s.ID, Name: "new", GroupName: " g2 ", Host: " h2 ", Port: 2200, Username: "u2", Password: []byte("enc2"), Identity: "id", Note: "n2"}
+	if err := db.UpdateServer(upd); err != nil {
+		t.Fatalf("UpdateServer: %v", err)
+	}
+	got, err := db.GetServerByName("new")
+	if err != nil {
+		t.Fatalf("GetServerByName: %v", err)
+	}
+	if got.GroupName != "g2" || got.Host != "h2" || got.Port != 2200 || got.Username != "u2" ||
+		!bytes.Equal(got.Password, []byte("enc2")) || got.Identity != "id" || got.Note != "n2" {
+		t.Fatalf("更新结果不符: %+v", got)
+	}
+	if _, err := db.GetServerByName("old"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("旧名称应查不到: %v", err)
+	}
+
+	dup := &Server{ID: s.ID, Name: "taken", Host: "h", Port: 22, Username: "u"}
+	if err := db.UpdateServer(dup); !errors.Is(err, ErrDuplicateName) {
+		t.Fatalf("改名撞车应返回 ErrDuplicateName: %v", err)
+	}
+	missing := &Server{ID: 99999, Name: "x", Host: "h", Port: 22, Username: "u"}
+	if err := db.UpdateServer(missing); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("更新不存在记录应返回 ErrNotFound: %v", err)
+	}
+	if err := db.UpdateServer(&Server{Name: "x", Host: "h", Port: 22, Username: "u"}); err == nil {
+		t.Fatal("缺少 ID 应报错")
+	}
+}
+
 func TestServerValidation(t *testing.T) {
 	db := openTestDB(t)
 	cases := []*Server{

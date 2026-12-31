@@ -1,0 +1,441 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"conch/internal/crypto"
+	"conch/internal/store"
+)
+
+type mode int
+
+const (
+	modeList mode = iota
+	modeSearch
+	modeForm
+	modeConfirmDelete
+)
+
+// App 是 TUI 列表页的 bubbletea 模型。
+type App struct {
+	db        *store.DB
+	servers   []*store.Server
+	rows      []Row
+	collapsed map[string]bool
+
+	filter string
+	cursor int
+	offset int
+	width  int
+	height int
+
+	mode         mode
+	form         *Form
+	deleteTarget *store.Server
+
+	status   string
+	selected *store.Server
+}
+
+// New 创建 TUI 模型并从数据库加载服务器。
+func New(db *store.DB) (*App, error) {
+	a := &App{
+		db:        db,
+		collapsed: make(map[string]bool),
+		width:     80,
+		height:    24,
+	}
+	if err := a.reload(); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (a *App) reload() error {
+	list, err := a.db.ListServers()
+	if err != nil {
+		return err
+	}
+	a.servers = list
+	a.rebuild()
+	return nil
+}
+
+func (a *App) rebuild() {
+	a.rows = BuildRows(a.servers, a.collapsed, a.filter)
+	a.cursor = ClampCursor(a.cursor, len(a.rows))
+	height := a.visibleHeight()
+	a.offset = EnsureVisible(a.cursor, a.offset, height)
+	a.offset = ClampOffset(a.offset, len(a.rows), height)
+}
+
+// visibleHeight 返回列表区域可显示行数：终端高度 − 标题/表头/过滤行 − 底部状态栏。
+func (a *App) visibleHeight() int {
+	h := a.height
+	if h <= 0 {
+		h = 24
+	}
+	h -= 4
+	if h < 0 {
+		return 0
+	}
+	return h
+}
+
+func (a *App) Init() tea.Cmd { return nil }
+
+func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		a.width = msg.Width
+		a.height = msg.Height
+		if a.form != nil {
+			a.form.setWidth(msg.Width)
+		}
+		a.rebuild()
+		return a, nil
+	case tea.KeyMsg:
+		switch a.mode {
+		case modeList:
+			return a.updateList(msg)
+		case modeSearch:
+			return a.updateSearch(msg)
+		case modeForm:
+			return a.updateForm(msg)
+		case modeConfirmDelete:
+			return a.updateDeleteConfirm(msg)
+		}
+	}
+	if a.mode == modeForm && a.form != nil {
+		return a, a.form.Forward(msg)
+	}
+	return a, nil
+}
+
+func (a *App) currentRow() (Row, bool) {
+	if a.cursor < 0 || a.cursor >= len(a.rows) {
+		return Row{}, false
+	}
+	return a.rows[a.cursor], true
+}
+
+func (a *App) moveCursor(delta int) {
+	a.cursor = ClampCursor(a.cursor+delta, len(a.rows))
+	height := a.visibleHeight()
+	a.offset = EnsureVisible(a.cursor, a.offset, height)
+	a.offset = ClampOffset(a.offset, len(a.rows), height)
+	a.status = ""
+}
+
+func (a *App) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c", "q":
+		return a, tea.Quit
+	case "up", "k":
+		a.moveCursor(-1)
+	case "down", "j":
+		a.moveCursor(1)
+	case "pgup":
+		a.moveCursor(-a.visibleHeight())
+	case "pgdown":
+		a.moveCursor(a.visibleHeight())
+	case "home":
+		a.moveCursor(-len(a.rows))
+	case "end":
+		a.moveCursor(len(a.rows))
+	case "/":
+		a.mode = modeSearch
+		a.status = ""
+	case "esc":
+		if a.filter != "" {
+			a.filter = ""
+			a.rebuild()
+			a.status = "已清空过滤"
+		}
+	case "a":
+		a.openForm(nil)
+	case "e":
+		row, ok := a.currentRow()
+		if !ok {
+			return a, nil
+		}
+		if row.Kind != RowKindServer {
+			a.status = "请将光标移到服务器行再编辑"
+			return a, nil
+		}
+		a.openForm(row.Server)
+	case "d":
+		row, ok := a.currentRow()
+		if !ok {
+			return a, nil
+		}
+		if row.Kind != RowKindServer {
+			a.status = "请将光标移到服务器行再删除"
+			return a, nil
+		}
+		a.deleteTarget = row.Server
+		a.mode = modeConfirmDelete
+		a.status = ""
+	case " ", "enter":
+		row, ok := a.currentRow()
+		if !ok {
+			return a, nil
+		}
+		if row.Kind == RowKindGroup {
+			a.toggleGroup(row.Group.Name)
+			return a, nil
+		}
+		if msg.String() == "enter" {
+			a.selected = row.Server
+			return a, tea.Quit
+		}
+		a.toggleGroup(row.Server.GroupName)
+	case "left":
+		row, ok := a.currentRow()
+		if !ok {
+			return a, nil
+		}
+		if row.Kind == RowKindGroup {
+			a.setGroupCollapsed(row.Group.Name, true)
+		} else {
+			a.setGroupCollapsed(row.Server.GroupName, true)
+		}
+	case "right":
+		row, ok := a.currentRow()
+		if !ok {
+			return a, nil
+		}
+		if row.Kind == RowKindGroup {
+			a.setGroupCollapsed(row.Group.Name, false)
+		} else {
+			a.setGroupCollapsed(row.Server.GroupName, false)
+		}
+	case "f", "u", "g":
+		a.status = "该功能将在后续里程碑（M2/M3）提供"
+	}
+	return a, nil
+}
+
+func (a *App) toggleGroup(groupName string) {
+	if a.filter != "" {
+		a.status = "过滤状态下组保持展开，清空过滤后可折叠"
+		return
+	}
+	a.setGroupCollapsed(groupName, !a.collapsed[groupName])
+}
+
+func (a *App) setGroupCollapsed(groupName string, collapse bool) {
+	if a.filter != "" {
+		a.status = "过滤状态下组保持展开，清空过滤后可折叠"
+		return
+	}
+	if a.collapsed[groupName] == collapse {
+		return
+	}
+	if collapse {
+		a.collapsed[groupName] = true
+	} else {
+		delete(a.collapsed, groupName)
+	}
+	a.rebuild()
+	// 折叠/展开后把光标定位到该组行，避免指向被隐藏的服务器行。
+	for i, r := range a.rows {
+		if r.Kind == RowKindGroup && r.Group.Name == groupName {
+			a.cursor = i
+			break
+		}
+	}
+	a.cursor = ClampCursor(a.cursor, len(a.rows))
+	height := a.visibleHeight()
+	a.offset = EnsureVisible(a.cursor, a.offset, height)
+	a.offset = ClampOffset(a.offset, len(a.rows), height)
+	a.status = ""
+}
+
+func (a *App) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		return a, tea.Quit
+	case tea.KeyEnter:
+		a.mode = modeList
+		a.status = ""
+	case tea.KeyEsc:
+		a.filter = ""
+		a.mode = modeList
+		a.status = ""
+		a.rebuild()
+	case tea.KeyBackspace:
+		if a.filter != "" {
+			runes := []rune(a.filter)
+			a.filter = string(runes[:len(runes)-1])
+			a.rebuild()
+		}
+	case tea.KeySpace:
+		a.filter += " "
+		a.rebuild()
+	case tea.KeyRunes:
+		a.filter += string(msg.Runes)
+		a.rebuild()
+	}
+	return a, nil
+}
+
+func (a *App) groupNames() []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, s := range a.servers {
+		if s.GroupName != "" && !seen[s.GroupName] {
+			seen[s.GroupName] = true
+			names = append(names, s.GroupName)
+		}
+	}
+	sort.Slice(names, func(i, j int) bool {
+		li, lj := strings.ToLower(names[i]), strings.ToLower(names[j])
+		if li != lj {
+			return li < lj
+		}
+		return names[i] < names[j]
+	})
+	return names
+}
+
+func (a *App) openForm(existing *store.Server) {
+	a.form = newForm(existing, a.groupNames(), a.width)
+	a.mode = modeForm
+	a.status = ""
+}
+
+func (a *App) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		return a, tea.Quit
+	}
+	submitted, cancelled, cmd := a.form.Update(msg)
+	if cancelled {
+		a.form = nil
+		a.mode = modeList
+		a.status = "已取消"
+		return a, nil
+	}
+	if submitted {
+		if err := a.saveForm(); err != nil {
+			a.form.errMsg = err.Error()
+			return a, nil
+		}
+		return a, cmd
+	}
+	return a, cmd
+}
+
+func (a *App) saveForm() error {
+	f := a.form
+	vals, err := f.Values()
+	if err != nil {
+		return err
+	}
+
+	var passwordBlob []byte
+	if vals.Password != "" {
+		key, err := crypto.LoadOrCreateMasterKey()
+		if err != nil {
+			return err
+		}
+		cipher, err := crypto.New(key)
+		if err != nil {
+			return err
+		}
+		passwordBlob, err = cipher.Encrypt(vals.Password)
+		if err != nil {
+			return fmt.Errorf("加密密码失败: %w", err)
+		}
+	} else if f.editing != nil {
+		passwordBlob = f.editing.Password
+	}
+
+	srv := &store.Server{
+		Name:      vals.Name,
+		GroupName: vals.Group,
+		Host:      vals.Host,
+		Port:      vals.Port,
+		Username:  vals.Username,
+		Password:  passwordBlob,
+		Identity:  vals.Identity,
+		Note:      vals.Note,
+	}
+	if f.editing != nil {
+		srv.ID = f.editing.ID
+		err = a.db.UpdateServer(srv)
+	} else {
+		err = a.db.CreateServer(srv)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrDuplicateName):
+			return fmt.Errorf("服务器名称 %q 已存在", vals.Name)
+		case errors.Is(err, store.ErrNotFound):
+			return errors.New("服务器记录已不存在，请返回列表后重试")
+		default:
+			return err
+		}
+	}
+	if err := a.reload(); err != nil {
+		return fmt.Errorf("刷新列表失败: %w", err)
+	}
+	action := "已添加"
+	if f.editing != nil {
+		action = "已保存"
+	}
+	a.form = nil
+	a.mode = modeList
+	a.status = fmt.Sprintf("%s服务器: %s", action, vals.Name)
+	return nil
+}
+
+func (a *App) updateDeleteConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		return a, tea.Quit
+	case "y", "Y", "enter":
+		if target := a.deleteTarget; target != nil {
+			if err := a.db.DeleteServerByName(target.Name); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					a.status = fmt.Sprintf("服务器 %q 已不存在", target.Name)
+				} else {
+					a.status = "删除失败: " + err.Error()
+				}
+			} else {
+				a.status = "已删除服务器: " + target.Name
+			}
+			_ = a.reload()
+		}
+		a.deleteTarget = nil
+		a.mode = modeList
+	case "n", "N", "esc":
+		a.deleteTarget = nil
+		a.mode = modeList
+		a.status = "已取消删除"
+	}
+	return a, nil
+}
+
+// Run 启动 TUI 列表；用户选择服务器回车登录时返回该服务器，正常退出返回 nil。
+func Run(db *store.DB) (*store.Server, error) {
+	app, err := New(db)
+	if err != nil {
+		return nil, err
+	}
+	program := tea.NewProgram(app, tea.WithAltScreen())
+	final, err := program.Run()
+	if err != nil {
+		return nil, fmt.Errorf("TUI 运行失败: %w", err)
+	}
+	if m, ok := final.(*App); ok {
+		return m.selected, nil
+	}
+	return nil, nil
+}

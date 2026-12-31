@@ -257,6 +257,42 @@ func (d *DB) ListServers() ([]*Server, error) {
 	return list, nil
 }
 
+// UpdateServer 按 ID 更新服务器记录（Password 为空表示不设置密码，需调用方自行保留原密文）。
+func (d *DB) UpdateServer(s *Server) error {
+	if s.ID <= 0 {
+		return fmt.Errorf("更新服务器失败: 缺少记录 ID")
+	}
+	if err := validateServer(s); err != nil {
+		return err
+	}
+	var password any
+	if len(s.Password) > 0 {
+		password = s.Password
+	}
+	res, err := d.db.Exec(
+		`UPDATE servers
+		 SET name = ?, group_name = ?, host = ?, port = ?, username = ?,
+		     password = ?, identity = ?, note = ?, updated_at = datetime('now')
+		 WHERE id = ?`,
+		s.Name, s.GroupName, s.Host, s.Port, s.Username, password,
+		nullableString(s.Identity), nullableString(s.Note), s.ID,
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return ErrDuplicateName
+		}
+		return fmt.Errorf("更新服务器记录失败: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("获取更新行数失败: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // GetServerByName 按名称查询服务器。
 func (d *DB) GetServerByName(name string) (*Server, error) {
 	row := d.db.QueryRow(`SELECT `+serverColumns+` FROM servers WHERE name = ?`, strings.TrimSpace(name))
