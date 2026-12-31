@@ -18,15 +18,13 @@
 
 ## 当前状态
 
-M0 已实现：`add` / `ls` / `rm` CLI、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、纯文本列表 + 序号登录、PTY 透传与窗口尺寸同步、跨平台构建检查。真实服务器上的 vim / 中文 / resize 手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
+M1 已实现：`add` / `ls` / `rm` CLI、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、bubbletea 完整 TUI（分组 / 折叠 / 实时搜索 / 滚动、新增 / 编辑 / 删除表单，密码掩码、删除二次确认）、PTY 透传与窗口尺寸同步、跨平台构建检查。真实服务器上的 vim / 中文 / resize 以及 TUI 交互手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
 
 > **说明**：TUI 指终端内的字符界面（Terminal User Interface），需在终端中启动（Windows 推荐 Windows Terminal，macOS 用 iTerm2 / Terminal），不是桌面 GUI 程序。
 
 ## 快速开始
 
-> 代码实现后本节会补充安装与使用示例。
-
-开发环境要求 Go 1.23+，全部使用纯 Go 依赖（`CGO_ENABLED=0`）：
+开发环境要求 Go 1.27+，全部使用纯 Go 依赖（`CGO_ENABLED=0`）：
 
 ```bash
 # 构建
@@ -42,6 +40,14 @@ CGO_ENABLED=0 go build -o conch ./cmd/conch
 # 交叉编译
 GOOS=darwin GOARCH=arm64 go build -o conch ./cmd/conch
 GOOS=windows GOARCH=amd64 go build -o conch.exe ./cmd/conch
+
+# 在交互式终端中使用 TUI 列表（Enter 登录，a 新增，e 编辑，d 删除，/ 搜索）
+./conch
+
+# CLI 辅助命令
+./conch add <name> --host <host> --user <user> [--port 22] [--group <group>] [--password]
+./conch ls
+./conch rm <name>
 ```
 
 ## 文档
@@ -58,7 +64,7 @@ GOOS=windows GOARCH=amd64 go build -o conch.exe ./cmd/conch
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | M0 | `add` CLI 写记录；纯文本列表 + 序号登录；PTY 透传；vim 可用 | 已完成（待真机验收） |
-| M1 | bubbletea 完整 TUI（分组/折叠/搜索/滚动、增删改表单）；密码加密 + keyring；known_hosts 入库 | 未开始 |
+| M1 | bubbletea 完整 TUI（分组/折叠/搜索/滚动、增删改表单）；密码加密 + keyring；known_hosts 入库 | 已完成（待真机验收） |
 | M2a | `put` / `get` 单文件 + 进度条 + 覆盖确认 | 未开始 |
 | M2b | `-r` 递归、多文件、keepalive、Windows 实测、打包 | 未开始 |
 | M3 | TUI 双栏文件管理器 + 传输队列进度 | 未开始 |
