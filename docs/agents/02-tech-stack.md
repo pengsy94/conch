@@ -2,7 +2,7 @@
 
 | 用途 | 选型 |
 |---|---|
-| 语言 | Go（Go 1.23+） |
+| 语言 | Go（Go 1.27+） |
 | SSH | `golang.org/x/crypto/ssh` |
 | SFTP | `github.com/pkg/sftp` |
 | 本地终端 | `golang.org/x/term` + 必要的 `golang.org/x/sys/windows` |
