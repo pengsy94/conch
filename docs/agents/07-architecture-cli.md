@@ -8,7 +8,7 @@ conch/
 ├── internal/
 │   ├── store/               # SQLite 打开、schema、CRUD
 │   ├── crypto/              # 主密钥获取、密码加解密
-│   ├── cli/                 # 子命令（add / ls / rm / put / get）
+│   ├── cli/                 # CLI 入口（TUI 衔接、版本、ssh config 导入）
 │   ├── tui/                 # bubbletea 界面
 │   │   ├── list.go          # 列表视图模型：分组/折叠/搜索/滚动纯函数（可单测）
 │   │   ├── form.go          # 新增/编辑表单
@@ -19,21 +19,16 @@ conch/
 └── go.mod                   # module conch（或后续实际仓库路径）
 ```
 
-## CLI 约定（初期）
+## CLI 约定
 
 ```
-conch                          # TUI 列表 → 回车登录
-conch add <name> --host ... --port 22 --user ... [--group ...] [--password] [--identity ...] [--note ...]
-conch ls
-conch rm <name>
-conch put <name> <local> [<local>...] <remote> [-r] [-c] [-y]
-conch get <name> <remote> [<remote>...] <local> [-r] [-c] [-y]
-conch import-ssh-config [path]      # 默认 ~/.ssh/config；按 Host 别名前缀分组，重复名跳过
+conch                              # TUI 列表 → Enter 登录 / f 文件管理
+conch import-ssh-config [path]     # 默认 ~/.ssh/config；按 Host 别名前缀分组，重复名跳过
+conch version                      # 显示版本
+conch help                         # 显示帮助
 ```
 
-- `-c/--continue` 与 `-y/--yes` 互斥；`-c` 触发断点续传时不弹覆盖确认。
-
-日常的新增、编辑、删除**以 TUI 内操作为主**；CLI 的 `add`/`ls`/`rm` 作为脚本与批量初始化辅助保留，不是增删改的唯一入口。
+新增、编辑、删除、上传、下载全部在 TUI 内完成；原 `add`/`ls`/`rm`/`put`/`get` 子命令已移除。
 
 ## TUI 列表页按键
 
