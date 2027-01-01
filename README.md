@@ -18,7 +18,7 @@
 
 ## 当前状态
 
-M2b 已实现：`add` / `ls` / `rm` CLI、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、bubbletea 完整 TUI（分组 / 折叠 / 实时搜索 / 滚动、新增 / 编辑 / 删除表单，密码掩码、删除二次确认）、PTY 透传与窗口尺寸同步、SFTP `put` / `get`（单文件、`-r` 递归、多文件、`ReadFrom` / `WriteTo` 流式传输、stderr 进度条、覆盖确认与 `-y`、跳过符号链接）、`Makefile` 三平台打包。真实服务器上的 vim / 中文 / resize、TUI 交互、SFTP 传输与 Windows 真机手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
+M3 已实现：`add` / `ls` / `rm` CLI、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、bubbletea 完整 TUI（分组 / 折叠 / 实时搜索 / 滚动、`J`/`K` 调序、新增 / 编辑 / 删除表单，密码掩码、删除二次确认）、PTY 透传与窗口尺寸同步、SFTP `put` / `get`（单文件、`-r` 递归、多文件、`ReadFrom` / `WriteTo` 流式传输、stderr 进度条、覆盖确认与 `-y`、跳过符号链接）、TUI 双栏文件管理器（左本地 / 右远程，标记、递归传输、覆盖确认、串行传输队列与底部进度面板）、`Makefile` 三平台打包。真实服务器上的 vim / 中文 / resize、TUI 交互、SFTP 传输与 Windows 真机手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
 
 > **说明**：TUI 指终端内的字符界面（Terminal User Interface），需在终端中启动（Windows 推荐 Windows Terminal，macOS 用 iTerm2 / Terminal），不是桌面 GUI 程序。
 
@@ -41,7 +41,7 @@ CGO_ENABLED=0 go build -o conch ./cmd/conch
 GOOS=darwin GOARCH=arm64 go build -o conch ./cmd/conch
 GOOS=windows GOARCH=amd64 go build -o conch.exe ./cmd/conch
 
-# 在交互式终端中使用 TUI 列表（Enter 登录，a 新增，e 编辑，d 删除，/ 搜索）
+# 在交互式终端中使用 TUI 列表（Enter 登录，a 新增，e 编辑，d 删除，/ 搜索，f 文件管理）
 ./conch
 
 # CLI 辅助命令
@@ -72,7 +72,7 @@ make dist
 | M1 | bubbletea 完整 TUI（分组/折叠/搜索/滚动、增删改表单）；密码加密 + keyring；known_hosts 入库 | 已完成（待真机验收） |
 | M2a | `put` / `get` 单文件 + 进度条 + 覆盖确认 | 已完成（待真机验收） |
 | M2b | `-r` 递归、多文件、keepalive、Windows 实测、打包 | 已完成（Windows 实测/真机验收待补） |
-| M3 | TUI 双栏文件管理器 + 传输队列进度 | 未开始 |
+| M3 | TUI 双栏文件管理器 + 传输队列进度 | 已完成（待真机验收） |
 | M4 | 断点续传、并发队列、`~/.ssh/config` 导入、折叠状态持久化、鼠标滚轮等 | 可选 |
 
 ## 关于同名项目
