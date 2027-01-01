@@ -1,23 +1,28 @@
 # 9. 开发与验证
 
-项目尚未初始化（当前只有本文件）。初始化后约定：
+日常开发与提交前校验：
 
 ```bash
-go mod init conch
 go build ./...
-go test ./...
 go vet ./...
+go test ./...
+make build   # 注入 git 版本号与构建时间
+make dist    # 交叉编译三平台产物到 dist/
 ```
+
+CI（`.github/workflows/ci.yml`）：在 ubuntu / macOS / Windows 三个 runner 上跑 `go build`、`go vet`、`go test -count=1 ./...`；`dist` job 在 Linux 上执行 `make dist` 并把三平台压缩包上传为 artifact。Windows runner 上依赖 POSIX 路径/符号链接的进程内 SFTP 集成测试会自动跳过，权限位断言也会跳过。
 
 ## 测试优先级
 
 1. `internal/crypto`：加解密往返、篡改检测。
-2. `internal/store`：CRUD、迁移、唯一约束。
-3. `internal/tui`：`BuildRows` / `ClampCursor` / `EnsureVisible` 纯函数——分组排序、未分组置底、折叠隐藏、过滤自动展开、无命中占位、光标收敛、滚动窗口计算、窗口 resize。
+2. `internal/store`：CRUD、迁移（v1→v2→v3）、唯一约束、字段长度校验、分组调序/重命名合并、settings 键值。
+3. `internal/tui`：`BuildRows` / `ClampCursor` / `EnsureVisible` 纯函数——分组排序、未分组置底、折叠隐藏、过滤自动展开、无命中占位、光标收敛、滚动窗口计算、窗口 resize；调序、重命名、折叠持久化、鼠标滚轮、表单校验。
 4. `internal/sshx`：认证组合构造、known_hosts 校验逻辑（可用内存假实现/表驱动测试，不依赖真实服务器）。
-5. 透传、SFTP、文件管理器以手工验收为主；可对本地 `sshd`（或容器）做集成测试。
+5. `internal/sftp`：进程内 SSH+SFTP 服务器集成测试——上传/下载往返、递归、断点续传、并发写探测。
+6. `internal/sshconfig`：ssh config 解析、别名前缀分组。
+7. 透传与文件管理器以手工验收为主；可对本地 `sshd`（或容器）做集成测试。
 
-提交前至少保证 `go build ./...`、`go vet ./...`、`go test ./...` 通过（存在测试后）。改动核心约束相关代码时，同步更新对应约束文件。
+提交前至少保证 `go build ./...`、`go vet ./...`、`go test ./...` 通过。改动核心约束相关代码时，同步更新对应约束文件。
 
 ## 手工验收清单
 

@@ -6,17 +6,24 @@
 conch/
 ├── cmd/conch/main.go        # 入口：无参数进入 TUI；带子命令执行对应功能
 ├── internal/
-│   ├── store/               # SQLite 打开、schema、CRUD
+│   ├── store/               # SQLite 打开、schema 迁移、CRUD、settings、分组调序/重命名
 │   ├── crypto/              # 主密钥获取、密码加解密
-│   ├── cli/                 # CLI 入口（TUI 衔接、版本、ssh config 导入）
+│   ├── cli/                 # CLI 入口（TUI 衔接、version、import-ssh-config）
 │   ├── tui/                 # bubbletea 界面
 │   │   ├── list.go          # 列表视图模型：分组/折叠/搜索/滚动纯函数（可单测）
+│   │   ├── model.go         # 列表页模型（搜索/表单/确认/分组重命名/折叠持久化）
+│   │   ├── view.go          # 列表/表单/重命名/删除确认渲染
 │   │   ├── form.go          # 新增/编辑表单
-│   │   └── files.go         # 双栏文件管理器
+│   │   ├── files.go         # 双栏文件管理器与并发传输队列
+│   │   └── *_test.go        # 纯函数与进程内 SFTP 集成测试
+│   ├── sshconfig/           # ~/.ssh/config 解析与别名前缀分组
 │   ├── sshx/                # 连接、认证、主机密钥、PTY 透传、keepalive
-│   ├── sftp/                # 上传、下载、递归、进度回调
+│   ├── sftp/                # 上传、下载、递归、断点续传、并发写探测、进度回调
 │   └── term/                # 本地终端抽象（unix/windows build tag）
-└── go.mod                   # module conch（或后续实际仓库路径）
+├── .github/workflows/ci.yml # CI：三平台 build/vet/test 与 dist 产物
+├── Makefile                 # build / check / dist（注入版本与构建时间）
+├── docs/agents/             # 按职责拆分的约束文档
+└── go.mod                   # module conch
 ```
 
 ## CLI 约定
@@ -49,5 +56,7 @@ conch help                         # 显示帮助
 - 导航：`Tab` 切换左右栏、`↑↓/jk` 移动、`PgUp/PgDn` 翻页、`Home/End` 首尾
 - 目录：`Enter` 进入目录、`Backspace` 上级（符号链接不进入、不传输）
 - 标记与传输：`空格` 标记当前项、`u` 上传本地标记项（或当前项）到远程当前目录、`d` 下载远程标记项（或当前项）到本地当前目录；目录自动递归传输
+- 文件操作：`n` 新建目录、`m` 重命名当前项、`D` 删除（优先标记项，`y/N` 确认；本地 os / 远程 SFTP）——对当前活动栏生效
+- 取消：`x` 取消全部运行中/排队任务并保留已写入部分文件（供续传）
 - 覆盖确认：目标已存在时弹出 `[y]` 覆盖 / `[c]` 断点续传 / `[n]` 取消（多冲突一次确认）；`r` 刷新、`q` 返回；传输进行中禁止退出
-- 队列：最多 3 个任务并发执行，界面底部常驻队列面板显示首个运行任务进度条、运行/排队/完成/失败计数；鼠标滚轮移动当前栏光标；退出时恢复服务器列表 TUI
+- 队列：最多 3 个任务并发执行，底部常驻 3 行运行任务进度条 + 汇总行（运行/排队/完成/失败/取消）；鼠标滚轮移动当前栏光标；退出时恢复服务器列表 TUI

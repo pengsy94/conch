@@ -18,7 +18,7 @@
 
 ## 当前状态
 
-M4 已实现：`import-ssh-config` 导入命令、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、bubbletea 完整 TUI（分组 / 折叠 / 实时搜索 / 滚动、`J`/`K` 调序、分组批量重命名、新增 / 编辑 / 删除表单，密码掩码、删除二次确认、鼠标滚轮）、PTY 透传与窗口尺寸同步、折叠状态持久化、TUI 双栏文件管理器（左本地 / 右远程，标记、递归传输、`ReadFrom` / `WriteTo` 流式传输、覆盖确认 / 断点续传、最多 3 并发传输队列与底部进度面板、鼠标滚轮）、`~/.ssh/config` 导入（按别名前缀分组）、`Makefile` 三平台打包。真实服务器上的 vim / 中文 / resize、TUI 交互、SFTP 传输与 Windows 真机手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
+M4 已实现：`import-ssh-config` 导入命令、SQLite 存储（密码 AES-256-GCM 加密 + 系统 keyring）、known_hosts TOFU、bubbletea v2 完整 TUI（分组 / 折叠 / 实时搜索 / 滚动、`J`/`K` 调序、分组批量重命名、组名大小写归并、新增 / 编辑 / 删除表单，密码掩码、删除二次确认、鼠标滚轮）、PTY 透传与窗口尺寸同步、折叠状态持久化、TUI 双栏文件管理器（左本地 / 右远程，标记、递归传输、`ReadFrom` / `WriteTo` 流式传输、覆盖确认 / 断点续传（SHA-256 校验）、新建目录 / 重命名 / 删除、`x` 取消传输、最多 3 并发传输队列与多任务进度面板、鼠标滚轮）、`~/.ssh/config` 导入（按别名前缀分组）、`Makefile` 三平台打包。真实服务器上的 vim / 中文 / resize、TUI 交互、SFTP 传输与 Windows 真机手工验收待补充。设计约束与里程碑见 [AGENTS.md](AGENTS.md) 及 [docs/agents/](docs/agents/)。
 
 > **说明**：TUI 指终端内的字符界面（Terminal User Interface），需在终端中启动（Windows 推荐 Windows Terminal，macOS 用 iTerm2 / Terminal），不是桌面 GUI 程序。
 
@@ -70,7 +70,7 @@ make dist
 | M2a | 单文件 SFTP 传输 + 进度条 + 覆盖确认 | 已完成（待真机验收） |
 | M2b | 递归传输、多文件传输、keepalive、Windows 实测、打包 | 已完成（Windows 实测/真机验收待补） |
 | M3 | TUI 双栏文件管理器 + 传输队列进度 | 已完成（待真机验收） |
-| M4 | 断点续传、并发队列、`~/.ssh/config` 导入、折叠状态持久化、鼠标滚轮、分组批量重命名 | 已完成（待真机验收） |
+| M4 | 断点续传、并发队列、`~/.ssh/config` 导入、折叠状态持久化、鼠标滚轮、分组批量重命名，以及后续优化（组名归并、取消传输、SHA-256 续传校验、多任务进度、bubbletea v2、文件管理器新建/重命名/删除） | 已完成（待真机验收） |
 
 ## 关于同名项目
 
