@@ -78,6 +78,48 @@ func TestViewNarrowHidesNoteAndMasksPassword(t *testing.T) {
 	}
 }
 
+func TestViewGroupAndServerHierarchy(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "web", GroupName: "prod", Host: "10.0.0.1", Port: 22, Username: "root"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	app.width, app.height = 80, 24
+	view := app.View()
+
+	var groupLine, serverLine, headerLine string
+	for _, line := range strings.Split(view, "\n") {
+		switch {
+		case strings.Contains(line, "▾") && strings.Contains(line, "prod"):
+			groupLine = line
+		case strings.Contains(line, "web") && strings.Contains(line, "10.0.0.1"):
+			serverLine = line
+		case strings.Contains(line, "名称") && strings.Contains(line, "主机"):
+			headerLine = line
+		}
+	}
+	if groupLine == "" || serverLine == "" || headerLine == "" {
+		t.Fatalf("未找到组行/服务器行/表头:\n%s", view)
+	}
+	groupIdx := displayIndex(groupLine, "prod")
+	serverIdx := displayIndex(serverLine, "web")
+	headerIdx := displayIndex(headerLine, "名称")
+	if serverIdx <= groupIdx {
+		t.Fatalf("服务器名应缩进在组名之下: group=%q server=%q", groupLine, serverLine)
+	}
+	if headerIdx != serverIdx {
+		t.Fatalf("表头应与服务器列对齐: header=%q server=%q", headerLine, serverLine)
+	}
+}
+
+func displayIndex(s, sub string) int {
+	i := strings.Index(s, sub)
+	if i < 0 {
+		return -1
+	}
+	return runewidth.StringWidth(s[:i])
+}
+
 func TestViewNoMatchPlaceholder(t *testing.T) {
 	app, db := newTestApp(t)
 	mustAddServer(t, db, &store.Server{Name: "web", GroupName: "prod", Host: "h", Port: 22, Username: "u"})

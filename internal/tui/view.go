@@ -12,7 +12,7 @@ import (
 var (
 	styleTitle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
 	styleMuted       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	styleGroup       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("4"))
+	styleGroup       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("237"))
 	styleCursor      = lipgloss.NewStyle().Reverse(true).Bold(true)
 	styleCursorGroup = lipgloss.NewStyle().Reverse(true).Bold(true).Foreground(lipgloss.Color("6"))
 	styleFilter      = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
@@ -46,11 +46,14 @@ type colLayout struct {
 const (
 	portColWidth = 5
 	pwdColWidth  = 6
+	// listPrefixWidth = 光标标记(2) + 服务器行缩进(4)，表头与服务器列按此对齐。
+	listPrefixWidth = 6
+	serverIndent    = "    "
 )
 
 func newColLayout(width int) colLayout {
 	var l colLayout
-	const prefix = 2
+	const prefix = listPrefixWidth
 	if width >= 72 {
 		l.showNote = true
 		// 6 列 → 5 个两空格分隔
@@ -183,7 +186,7 @@ func (a *App) columnHeader(layout colLayout) string {
 		padDisplay("用户名", layout.userW),
 		padDisplay("密码", pwdColWidth),
 	}
-	line := "  " + strings.Join(cols, "  ")
+	line := strings.Repeat(" ", listPrefixWidth) + strings.Join(cols, "  ")
 	if layout.showNote {
 		line += "  " + padDisplay("备注", layout.noteW)
 	}
@@ -220,7 +223,7 @@ func (a *App) renderRow(index int, layout colLayout, width int) string {
 			padDisplay(sanitizeCell(s.Username), layout.userW),
 			padDisplay(password, pwdColWidth),
 		}
-		plain = prefix + strings.Join(cols, "  ")
+		plain = prefix + serverIndent + strings.Join(cols, "  ")
 		if layout.showNote {
 			plain += "  " + padDisplay(sanitizeCell(s.Note), layout.noteW)
 		}
@@ -235,7 +238,7 @@ func (a *App) renderRow(index int, layout colLayout, width int) string {
 		return styleCursor.Render(full)
 	}
 	if row.Kind == RowKindGroup {
-		return styleGroup.Render(plain)
+		return styleGroup.Render(padDisplay(plain, width))
 	}
 	return plain
 }
