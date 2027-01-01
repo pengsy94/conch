@@ -74,10 +74,6 @@ make dist
 | M3 | TUI 双栏文件管理器 + 传输队列进度 | 已完成（待真机验收） |
 | M4 | 断点续传、并发队列、`~/.ssh/config` 导入、折叠状态持久化、鼠标滚轮、分组批量重命名，以及后续优化（组名归并、取消传输、SHA-256 续传校验、多任务进度、bubbletea v2、文件管理器新建/重命名/删除） | 已完成（待真机验收） |
 
-## 关于同名项目
-
-本项目的 `conch` 为个人自研并开源、随缘使用，与 GitHub 上的 `MageGojo/conch`、PyPI 上的 Twisted Conch 等同名或近似项目无关。
-
 ## License
 
 [MIT](LICENSE) © 2026 pengsy94
