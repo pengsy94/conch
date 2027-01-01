@@ -25,6 +25,8 @@ M4 已实现：`import-ssh-config` 导入命令、SQLite 存储（密码 AES-256
 
 ## 快速开始
 
+首次安装请先看 [docs/install.md](docs/install.md)：如何下载 Release 安装包或从源码构建，把 `conch` 放进 PATH 后直接在终端敲 `conch` 使用，以及升级、卸载与清理。
+
 开发环境要求 Go 1.27+，全部使用纯 Go 依赖（`CGO_ENABLED=0`）：
 
 ```bash
@@ -56,6 +58,7 @@ make dist
 
 ## 文档
 
+- [docs/install.md](docs/install.md) — 安装、首次使用、升级与卸载清理
 - [AGENTS.md](AGENTS.md) — 项目约束总入口
 - [docs/agents/01-overview.md](docs/agents/01-overview.md) — 项目定位与范围
 - [docs/agents/02-tech-stack.md](docs/agents/02-tech-stack.md) — 技术选型
