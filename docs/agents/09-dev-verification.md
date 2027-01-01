@@ -20,7 +20,8 @@ CI（`.github/workflows/ci.yml`）：在 ubuntu / macOS / Windows 三个 runner 
 4. `internal/sshx`：认证组合构造、known_hosts 校验逻辑（可用内存假实现/表驱动测试，不依赖真实服务器）。
 5. `internal/sftp`：进程内 SSH+SFTP 服务器集成测试——上传/下载往返、递归、断点续传、并发写探测。
 6. `internal/sshconfig`：ssh config 解析、别名前缀分组。
-7. 透传与文件管理器以手工验收为主；可对本地 `sshd`（或容器）做集成测试。
+7. `internal/update`：版本比较、附件选择、SHA256SUMS 解析、tar.gz/zip 解包安装、校验失败保留旧二进制。
+8. 透传与文件管理器以手工验收为主；可对本地 `sshd`（或容器）做集成测试。
 
 提交前至少保证 `go build ./...`、`go vet ./...`、`go test ./...` 通过。改动核心约束相关代码时，同步更新对应约束文件。
 
@@ -39,4 +40,5 @@ CI（`.github/workflows/ci.yml`）：在 ubuntu / macOS / Windows 三个 runner 
 - 密码错误、连接超时、host key 变更提示明确，且不残留 raw 模式
 - 文件管理器上传/下载单文件与递归目录，内容一致（可对比 sha256），中文/空格文件名正常；覆盖确认、断点续传、并发队列进度正常
 - 大文件传输内存占用平稳；传输中按 `Ctrl+C` 不卡死
+- 旧版本启动时按 24 小时间隔提示新版本；选 N 后同版本不再提示；`conch update` 能下载、校验 SHA256 并替换可执行文件，重启后 `conch version` 更新；校验失败不动旧二进制
 - Windows 与 macOS 双端均通过

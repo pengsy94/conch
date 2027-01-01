@@ -17,6 +17,7 @@ conch/
 │   │   ├── files.go         # 双栏文件管理器与并发传输队列
 │   │   └── *_test.go        # 纯函数与进程内 SFTP 集成测试
 │   ├── sshconfig/           # ~/.ssh/config 解析与别名前缀分组
+│   ├── update/              # 在线更新检查、SHA-256 校验、解包与替换可执行文件
 │   ├── sshx/                # 连接、认证、主机密钥、PTY 透传、keepalive
 │   ├── sftp/                # 上传、下载、递归、断点续传、并发写探测、进度回调
 │   └── term/                # 本地终端抽象（unix/windows build tag）
@@ -31,6 +32,7 @@ conch/
 ```
 conch                              # TUI 列表 → Enter 登录 / f 文件管理
 conch import-ssh-config [path]     # 默认 ~/.ssh/config；按 Host 别名前缀分组，重复名跳过
+conch update [-y]                  # 检查并在线升级到最新 GitHub Release（详见 13-update.md）
 conch version                      # 显示版本
 conch help                         # 显示帮助
 ```

@@ -33,6 +33,7 @@
 | [docs/agents/10-milestones.md](docs/agents/10-milestones.md) | 里程碑规划与当前状态 |
 | [docs/agents/11-coding-conventions.md](docs/agents/11-coding-conventions.md) | 编码、日志、错误处理约定 |
 | [docs/agents/12-git-commit.md](docs/agents/12-git-commit.md) | Git 提交规范（类型、主题、一事一提交等） |
+| [docs/agents/13-update.md](docs/agents/13-update.md) | 在线更新：检查节奏、跳过版本、SHA-256 校验与可执行文件替换 |
 
 ---
 

@@ -15,6 +15,7 @@
 - **TUI 内管理**：新增、编辑、删除服务器（表单输入、密码掩码、删除二次确认）
 - **SFTP 传输**：TUI 双栏文件管理器，支持递归目录、断点续传、覆盖确认、并发传输队列与进度显示
 - **安全**：密码用 AES-256-GCM 加密，主密钥存系统 keyring（macOS Keychain / Windows Credential Manager）；主机密钥 TOFU 确认后入库，指纹变更直接拒绝
+- **在线更新**：启动时按 24 小时间隔检查 GitHub Release 并提示升级；`conch update` 手动升级；下载后强制 SHA-256 校验再替换可执行文件
 
 ## 当前状态
 
@@ -46,6 +47,7 @@ GOOS=windows GOARCH=amd64 go build -o conch.exe ./cmd/conch
 
 # 其余命令
 ./conch import-ssh-config [path]
+./conch update [-y]
 ./conch version
 
 # 打包三平台产物到 dist/（darwin arm64/amd64、windows amd64）
