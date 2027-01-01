@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -425,6 +426,69 @@ func TestRenameGroup(t *testing.T) {
 	}
 	if _, err := db.RenameGroup("missing", "x"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("不存在分组应返回 ErrNotFound: %v", err)
+	}
+}
+
+func TestRenameGroupCaseInsensitive(t *testing.T) {
+	db := openTestDB(t)
+	a := &Server{Name: "a", GroupName: "Prod", Host: "h", Port: 22, Username: "u"}
+	d := &Server{Name: "d", GroupName: "dev", Host: "h", Port: 22, Username: "u"}
+	for _, s := range []*Server{a, d} {
+		if err := db.CreateServer(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 大小写不同也合并到已有分组，并保留目标分组原名称
+	n, err := db.RenameGroup("dev", "prod")
+	if err != nil || n != 1 {
+		t.Fatalf("大小写不敏感合并: n=%d err=%v", n, err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"Prod/a", "Prod/d"}) {
+		t.Fatalf("合并后顺序不符: %v", got)
+	}
+	// 仅大小写改名：原地改名，保留组顺序与组内顺序
+	n, err = db.RenameGroup("Prod", "PROD")
+	if err != nil || n != 2 {
+		t.Fatalf("仅大小写改名: n=%d err=%v", n, err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"PROD/a", "PROD/d"}) {
+		t.Fatalf("仅大小写改名后顺序不符: %v", got)
+	}
+}
+
+func TestServerValidationLengths(t *testing.T) {
+	db := openTestDB(t)
+	base := func() *Server {
+		return &Server{Name: "n", GroupName: "g", Host: "h", Port: 22, Username: "u"}
+	}
+	cases := []struct {
+		name string
+		mut  func(*Server)
+	}{
+		{"name", func(s *Server) { s.Name = strings.Repeat("a", MaxNameLen+1) }},
+		{"group", func(s *Server) { s.GroupName = strings.Repeat("g", MaxGroupLen+1) }},
+		{"host", func(s *Server) { s.Host = strings.Repeat("h", MaxHostLen+1) }},
+		{"user", func(s *Server) { s.Username = strings.Repeat("u", MaxUsernameLen+1) }},
+		{"identity", func(s *Server) { s.Identity = strings.Repeat("i", MaxIdentityLen+1) }},
+		{"note", func(s *Server) { s.Note = strings.Repeat("x", MaxNoteLen+1) }},
+	}
+	for _, c := range cases {
+		s := base()
+		c.mut(s)
+		if err := db.CreateServer(s); err == nil {
+			t.Fatalf("%s 超长应校验失败", c.name)
+		}
+	}
+	// 边界长度允许
+	ok := base()
+	ok.Name = strings.Repeat("a", MaxNameLen)
+	ok.GroupName = strings.Repeat("g", MaxGroupLen)
+	ok.Host = strings.Repeat("h", MaxHostLen)
+	ok.Username = strings.Repeat("u", MaxUsernameLen)
+	ok.Identity = strings.Repeat("i", MaxIdentityLen)
+	ok.Note = strings.Repeat("x", MaxNoteLen)
+	if err := db.CreateServer(ok); err != nil {
+		t.Fatalf("边界长度应允许: %v", err)
 	}
 }
 

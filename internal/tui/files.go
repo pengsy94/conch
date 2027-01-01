@@ -611,7 +611,47 @@ func (fm *FileModel) scanConflicts(jobs []*queuedJob) ([]string, error) {
 	return conflicts, nil
 }
 
+func jobTargetPath(j *queuedJob) string {
+	if j.kind == kindUpload {
+		return path.Clean(j.remotePath)
+	}
+	return filepath.Clean(j.localPath)
+}
+
+func jobTargetsConflict(a, b *queuedJob) bool {
+	if a.kind != b.kind {
+		return false
+	}
+	pa, pb := jobTargetPath(a), jobTargetPath(b)
+	if pa == pb {
+		return true
+	}
+	sep := "/"
+	if a.kind == kindDownload {
+		sep = string(filepath.Separator)
+	}
+	if a.recursive && strings.HasPrefix(pb, pa+sep) {
+		return true
+	}
+	if b.recursive && strings.HasPrefix(pa, pb+sep) {
+		return true
+	}
+	return false
+}
+
 func (fm *FileModel) enqueueJobs(jobs []*queuedJob) tea.Cmd {
+	existing := make([]*queuedJob, 0, len(fm.running)+len(fm.queue)+len(jobs))
+	existing = append(existing, fm.running...)
+	existing = append(existing, fm.queue...)
+	for _, job := range jobs {
+		for _, other := range existing {
+			if jobTargetsConflict(job, other) {
+				fm.status = fmt.Sprintf("目标 %s 正在传输或排队中，请稍后再试", jobTargetPath(job))
+				return nil
+			}
+		}
+		existing = append(existing, job)
+	}
 	fm.queue = append(fm.queue, jobs...)
 	return fm.startJobs()
 }

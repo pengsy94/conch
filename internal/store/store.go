@@ -8,8 +8,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
+)
+
+// 各字段最大字符数（按 rune 计数）。
+const (
+	MaxNameLen     = 64
+	MaxGroupLen    = 32
+	MaxHostLen     = 255
+	MaxUsernameLen = 64
+	MaxIdentityLen = 512
+	MaxNoteLen     = 255
 )
 
 const schemaVersion = 3
@@ -193,6 +204,24 @@ func validateServer(s *Server) error {
 	}
 	if s.Port < 1 || s.Port > 65535 {
 		return fmt.Errorf("端口必须在 1–65535 之间")
+	}
+	if utf8.RuneCountInString(s.Name) > MaxNameLen {
+		return fmt.Errorf("名称不能超过 %d 个字符", MaxNameLen)
+	}
+	if utf8.RuneCountInString(s.GroupName) > MaxGroupLen {
+		return fmt.Errorf("分组名不能超过 %d 个字符", MaxGroupLen)
+	}
+	if utf8.RuneCountInString(s.Host) > MaxHostLen {
+		return fmt.Errorf("主机地址不能超过 %d 个字符", MaxHostLen)
+	}
+	if utf8.RuneCountInString(s.Username) > MaxUsernameLen {
+		return fmt.Errorf("用户名不能超过 %d 个字符", MaxUsernameLen)
+	}
+	if utf8.RuneCountInString(s.Identity) > MaxIdentityLen {
+		return fmt.Errorf("私钥路径不能超过 %d 个字符", MaxIdentityLen)
+	}
+	if utf8.RuneCountInString(s.Note) > MaxNoteLen {
+		return fmt.Errorf("备注不能超过 %d 个字符", MaxNoteLen)
 	}
 	return nil
 }
@@ -415,16 +444,34 @@ func (d *DB) RenameGroup(oldName, newName string) (int64, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var targetOrder int
-	targetExists := true
-	err = tx.QueryRow(`SELECT group_order FROM servers WHERE group_name = ? ORDER BY id LIMIT 1`, newName).Scan(&targetOrder)
-	if errors.Is(err, sql.ErrNoRows) {
-		targetExists = false
-	} else if err != nil {
-		return 0, fmt.Errorf("查询目标分组失败: %w", err)
+	// 大小写不敏感地查找目标分组实际名称。
+	targetName := ""
+	sameGroupCaseRename := false
+	rowsGroups, err := tx.Query(`SELECT DISTINCT group_name FROM servers WHERE group_name != ''`)
+	if err != nil {
+		return 0, fmt.Errorf("查询分组列表失败: %w", err)
 	}
+	for rowsGroups.Next() {
+		var name string
+		if err := rowsGroups.Scan(&name); err != nil {
+			_ = rowsGroups.Close()
+			return 0, fmt.Errorf("读取分组列表失败: %w", err)
+		}
+		if name == oldName && strings.EqualFold(oldName, newName) {
+			sameGroupCaseRename = true
+		}
+		if strings.EqualFold(name, newName) && !strings.EqualFold(name, oldName) {
+			targetName = name
+		}
+	}
+	if err := rowsGroups.Err(); err != nil {
+		_ = rowsGroups.Close()
+		return 0, fmt.Errorf("遍历分组列表失败: %w", err)
+	}
+	_ = rowsGroups.Close()
 
-	if !targetExists {
+	if sameGroupCaseRename || targetName == "" {
+		// 仅大小写改名或改到不存在的新分组：原地更新，保留组顺序与组内顺序。
 		res, err := tx.Exec(
 			`UPDATE servers SET group_name = ?, updated_at = datetime('now') WHERE group_name = ?`,
 			newName, oldName,
@@ -443,6 +490,13 @@ func (d *DB) RenameGroup(oldName, newName string) (int64, error) {
 			return 0, fmt.Errorf("提交分组重命名失败: %w", err)
 		}
 		return n, nil
+	}
+
+	var targetOrder int
+	if err := tx.QueryRow(
+		`SELECT group_order FROM servers WHERE group_name = ? ORDER BY id LIMIT 1`, targetName,
+	).Scan(&targetOrder); err != nil {
+		return 0, fmt.Errorf("查询目标分组失败: %w", err)
 	}
 
 	rows, err := tx.Query(
@@ -470,13 +524,13 @@ func (d *DB) RenameGroup(oldName, newName string) (int64, error) {
 	}
 
 	var maxSort int
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) FROM servers WHERE group_name = ?`, newName).Scan(&maxSort); err != nil {
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) FROM servers WHERE group_name = ?`, targetName).Scan(&maxSort); err != nil {
 		return 0, fmt.Errorf("查询目标组顺序失败: %w", err)
 	}
 	for i, id := range ids {
 		if _, err := tx.Exec(
 			`UPDATE servers SET group_name = ?, group_order = ?, sort_order = ?, updated_at = datetime('now') WHERE id = ?`,
-			newName, targetOrder, maxSort+1+i, id,
+			targetName, targetOrder, maxSort+1+i, id,
 		); err != nil {
 			return 0, fmt.Errorf("合并分组失败: %w", err)
 		}

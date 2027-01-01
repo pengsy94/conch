@@ -90,10 +90,12 @@ func (a *App) reload() error {
 		return err
 	}
 	a.servers = list
-	// 命名分组默认折叠（保留用户已展开的 false 状态），未分组默认展开。
+	// 命名分组默认折叠（保留用户已展开的 false 状态），未分组默认展开（保留用户的折叠状态）。
 	current := make(map[string]bool)
+	hasUngrouped := false
 	for _, s := range a.servers {
 		if s.GroupName == "" {
+			hasUngrouped = true
 			continue
 		}
 		if _, seen := current[s.GroupName]; seen {
@@ -103,6 +105,11 @@ func (a *App) reload() error {
 			current[s.GroupName] = v
 		} else {
 			current[s.GroupName] = true
+		}
+	}
+	if hasUngrouped {
+		if v, ok := a.collapsed[""]; ok {
+			current[""] = v
 		}
 	}
 	a.collapsed = current
@@ -477,9 +484,9 @@ func (a *App) openRenameGroup(name string) {
 	a.renameTarget = name
 	ti := textinput.New()
 	ti.Prompt = ""
-	ti.CharLimit = 32
 	ti.Width = renameInputWidth(a.width)
 	ti.SetValue(name)
+	ti.CharLimit = store.MaxGroupLen
 	a.renameInput = ti
 	a.renameErr = ""
 	_ = a.renameInput.Focus()
@@ -503,10 +510,6 @@ func (a *App) updateRenameGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.renameErr = "分组名不能为空"
 			return a, nil
 		}
-		if utf8.RuneCountInString(newName) > 32 {
-			a.renameErr = "分组名不能超过 32 个字符"
-			return a, nil
-		}
 		oldName := a.renameTarget
 		if newName == oldName {
 			a.mode = modeList
@@ -514,6 +517,23 @@ func (a *App) updateRenameGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.renameErr = ""
 			a.status = ""
 			return a, nil
+		}
+		if utf8.RuneCountInString(newName) > store.MaxGroupLen {
+			a.renameErr = fmt.Sprintf("分组名不能超过 %d 个字符", store.MaxGroupLen)
+			return a, nil
+		}
+		// 记录重命名前目标分组是否存在及其实际名称（大小写不敏感合并）。
+		targetName := newName
+		targetExists := false
+		for _, s := range a.servers {
+			if s.GroupName == "" {
+				continue
+			}
+			if strings.EqualFold(s.GroupName, newName) && !strings.EqualFold(s.GroupName, oldName) {
+				targetName = s.GroupName
+				targetExists = true
+				break
+			}
 		}
 		if _, err := a.db.RenameGroup(oldName, newName); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -523,6 +543,13 @@ func (a *App) updateRenameGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return a, nil
 		}
+		// 迁移折叠状态：改名到新分组时随旧组状态走；合并到已有分组时沿用目标组状态。
+		if !targetExists {
+			if v, ok := a.collapsed[oldName]; ok {
+				a.collapsed[targetName] = v
+			}
+		}
+		delete(a.collapsed, oldName)
 		a.mode = modeList
 		a.renameTarget = ""
 		a.renameErr = ""
@@ -530,8 +557,8 @@ func (a *App) updateRenameGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.status = "刷新列表失败: " + err.Error()
 			return a, nil
 		}
-		a.focusGroupRow(newName)
-		a.status = fmt.Sprintf("已重命名分组: %s -> %s", oldName, newName)
+		a.focusGroupRow(targetName)
+		a.status = fmt.Sprintf("已重命名分组: %s -> %s", oldName, targetName)
 		return a, nil
 	}
 	a.renameErr = ""

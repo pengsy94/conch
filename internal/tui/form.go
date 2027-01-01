@@ -54,11 +54,13 @@ type FormValues struct {
 func newForm(existing *store.Server, groups []string, width int) *Form {
 	f := &Form{editing: existing, groups: groups, width: width}
 
-	limits := [fieldCount]int{64, 32, 255, 5, 64, 256, 512, 255}
+	limits := [fieldCount]int{
+		store.MaxNameLen, store.MaxGroupLen, store.MaxHostLen, 5,
+		store.MaxUsernameLen, 256, store.MaxIdentityLen, store.MaxNoteLen,
+	}
 	for i := range f.inputs {
 		f.inputs[i] = textinput.New()
 		f.inputs[i].Prompt = ""
-		f.inputs[i].CharLimit = limits[i]
 	}
 
 	f.inputs[fieldName].Placeholder = "必填"
@@ -72,6 +74,7 @@ func newForm(existing *store.Server, groups []string, width int) *Form {
 	f.inputs[fieldNote].Placeholder = "可选"
 
 	if existing != nil {
+		// 先在无 CharLimit 限制时填充，避免已有超长记录被输入框静默截断。
 		f.inputs[fieldName].SetValue(existing.Name)
 		f.inputs[fieldGroup].SetValue(existing.GroupName)
 		f.inputs[fieldHost].SetValue(existing.Host)
@@ -83,6 +86,9 @@ func newForm(existing *store.Server, groups []string, width int) *Form {
 	} else {
 		f.inputs[fieldPort].SetValue("22")
 		f.inputs[fieldPassword].Placeholder = "输入密码（不回显，可留空）"
+	}
+	for i := range f.inputs {
+		f.inputs[i].CharLimit = limits[i]
 	}
 
 	f.setWidth(width)
@@ -161,8 +167,8 @@ func (f *Form) Values() (FormValues, error) {
 		return v, fmt.Errorf("端口必须是 1–65535 之间的整数")
 	}
 	v.Port = port
-	if utf8.RuneCountInString(v.Group) > 32 {
-		return v, fmt.Errorf("分组名不能超过 32 个字符")
+	if utf8.RuneCountInString(v.Group) > store.MaxGroupLen {
+		return v, fmt.Errorf("分组名不能超过 %d 个字符", store.MaxGroupLen)
 	}
 	return v, nil
 }

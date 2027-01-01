@@ -371,6 +371,31 @@ func TestFileManagerConcurrentQueueAndResume(t *testing.T) {
 	}
 }
 
+func TestJobTargetConflict(t *testing.T) {
+	up := &queuedJob{kind: kindUpload, remotePath: "/r/a"}
+	if !jobTargetsConflict(up, &queuedJob{kind: kindUpload, remotePath: "/r/a"}) {
+		t.Fatal("相同上传目标应冲突")
+	}
+	dir := &queuedJob{kind: kindUpload, remotePath: "/r/dir", recursive: true}
+	inside := &queuedJob{kind: kindUpload, remotePath: "/r/dir/file.txt"}
+	if !jobTargetsConflict(dir, inside) || !jobTargetsConflict(inside, dir) {
+		t.Fatal("递归目录与其中文件应冲突")
+	}
+	if jobTargetsConflict(up, &queuedJob{kind: kindDownload, localPath: "/r/a"}) {
+		t.Fatal("不同传输方向不应互相冲突")
+	}
+	if jobTargetsConflict(&queuedJob{kind: kindUpload, remotePath: "/r/a"}, &queuedJob{kind: kindUpload, remotePath: "/r/ab"}) {
+		t.Fatal("不同路径不应冲突")
+	}
+
+	fm, _ := newTestFileModel(t, t.TempDir())
+	fm.running = []*queuedJob{{kind: kindUpload, remotePath: "/r/a", display: "a"}}
+	cmd := fm.enqueueJobs([]*queuedJob{{kind: kindUpload, remotePath: "/r/a", display: "a2"}})
+	if cmd != nil || len(fm.queue) != 0 || !strings.Contains(fm.status, "正在传输") {
+		t.Fatalf("同目标任务应被拒绝: cmd=%v queue=%d status=%q", cmd, len(fm.queue), fm.status)
+	}
+}
+
 func TestFileManagerMouseWheel(t *testing.T) {
 	localDir := t.TempDir()
 	for _, n := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt"} {

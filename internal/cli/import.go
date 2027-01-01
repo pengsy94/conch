@@ -74,5 +74,8 @@ func runImportSSHConfig(args []string) error {
 		imported++
 	}
 	fmt.Printf("导入完成: 新增 %d 台，跳过已存在 %d 台，失败 %d 台\n", imported, skipped, failed)
+	if failed > 0 {
+		return fmt.Errorf("有 %d 台服务器导入失败", failed)
+	}
 	return nil
 }

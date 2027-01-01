@@ -496,6 +496,125 @@ func TestCollapsedPersistence(t *testing.T) {
 	}
 }
 
+func TestUngroupedCollapsePersistsReload(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "a1", GroupName: "alpha", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "u1", GroupName: "", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	// rows: [alpha group] [未分组 group] [u1]
+	app.cursor = 1
+	keyPress(app, tea.KeyMsg{Type: tea.KeySpace})
+	if !app.collapsed[""] {
+		t.Fatal("未分组应被折叠")
+	}
+	// 触发 reload 后未分组折叠状态应保留
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !app.collapsed[""] {
+		t.Fatalf("reload 后未分组折叠状态丢失: %+v", app.collapsed)
+	}
+	if !equalStrings(rowSummary(app.rows), []string{"> alpha (1)", "> (未分组) (1)"}) {
+		t.Fatalf("reload 后行不符: %v", rowSummary(app.rows))
+	}
+	// 重启模型后仍应保持
+	app2, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app2.collapsed[""] {
+		t.Fatalf("未分组折叠状态应持久化: %+v", app2.collapsed)
+	}
+}
+
+func TestRenameGroupKeepsExpandedStateAndCaseMerge(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "a1", GroupName: "alpha", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "b1", GroupName: "beta", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	// 展开 alpha 后重命名，展开状态应跟随到新分组名
+	app.cursor = 0
+	keyPress(app, tea.KeyMsg{Type: tea.KeySpace})
+	if app.collapsed["alpha"] {
+		t.Fatal("alpha 应已展开")
+	}
+	keyPress(app, runeKey("e"))
+	app.renameInput.SetValue("gamma")
+	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modeList {
+		t.Fatalf("重命名失败: mode=%v err=%q", app.mode, app.renameErr)
+	}
+	if _, exists := app.collapsed["alpha"]; exists {
+		t.Fatalf("旧分组折叠状态键应被清理: %+v", app.collapsed)
+	}
+	if app.collapsed["gamma"] {
+		t.Fatalf("gamma 应继承 alpha 的展开状态: %+v", app.collapsed)
+	}
+	if !equalStrings(rowSummary(app.rows), []string{"v gamma (1)", "  a1", "> beta (1)"}) {
+		t.Fatalf("重命名后行不符: %v", rowSummary(app.rows))
+	}
+
+	// 把 gamma 合并到大小写不同的已有分组 BETA -> 实际合并进 beta，沿用 beta 的折叠状态
+	row, _ := app.currentRow()
+	if row.Group.Name != "gamma" {
+		t.Fatalf("光标应在 gamma 行: %+v", row)
+	}
+	keyPress(app, runeKey("e"))
+	app.renameInput.SetValue("BETA")
+	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modeList {
+		t.Fatalf("合并重命名失败: mode=%v err=%q", app.mode, app.renameErr)
+	}
+	srv, err := db.GetServerByName("a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.GroupName != "beta" {
+		t.Fatalf("应合并到已有分组 beta，实际 %q", srv.GroupName)
+	}
+	if !app.collapsed["beta"] {
+		t.Fatalf("合并后应沿用目标分组 beta 的折叠状态: %+v", app.collapsed)
+	}
+	if _, exists := app.collapsed["gamma"]; exists {
+		t.Fatalf("旧分组状态应清理: %+v", app.collapsed)
+	}
+}
+
+func TestFormAndRenameNoSilentTruncation(t *testing.T) {
+	longName := strings.Repeat("a", store.MaxNameLen+5)
+	longGroup := strings.Repeat("g", store.MaxGroupLen+5)
+	longIdentity := strings.Repeat("i", store.MaxIdentityLen+5)
+	srv := &store.Server{
+		Name: longName, GroupName: longGroup, Host: "h", Port: 22,
+		Username: "u", Identity: longIdentity,
+	}
+	f := newForm(srv, nil, 80)
+	if got := f.inputs[fieldName].Value(); got != longName {
+		t.Fatalf("名称被截断: len=%d want=%d", len(got), len(longName))
+	}
+	if got := f.inputs[fieldGroup].Value(); got != longGroup {
+		t.Fatalf("分组被截断: len=%d want=%d", len(got), len(longGroup))
+	}
+	if got := f.inputs[fieldIdentity].Value(); got != longIdentity {
+		t.Fatalf("私钥路径被截断: len=%d want=%d", len(got), len(longIdentity))
+	}
+
+	app, _ := newTestApp(t)
+	app.openRenameGroup(longGroup)
+	if got := app.renameInput.Value(); got != longGroup {
+		t.Fatalf("重命名输入框截断了已有分组名: len=%d want=%d", len(got), len(longGroup))
+	}
+	// 不改内容直接 Enter 应是 no-op，而不是把分组改成截断前缀
+	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modeList || app.status != "" {
+		t.Fatalf("超长原名直接回车应关闭不重命名: mode=%v status=%q err=%q", app.mode, app.status, app.renameErr)
+	}
+}
+
 func TestRenameGroupInTUI(t *testing.T) {
 	app, db := newTestApp(t)
 	mustAddServer(t, db, &store.Server{Name: "a1", GroupName: "alpha", Host: "h", Port: 22, Username: "u"})

@@ -115,8 +115,9 @@ func Parse(r io.Reader) ([]Entry, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if idx := strings.Index(line, " #"); idx >= 0 {
-			line = strings.TrimSpace(line[:idx])
+		line = stripInlineComment(line)
+		if line == "" {
+			continue
 		}
 		key, value, err := splitDirective(line)
 		if err != nil {
@@ -180,6 +181,44 @@ func ParseFile(path string) ([]Entry, error) {
 	}
 	defer func() { _ = f.Close() }()
 	return Parse(f)
+}
+
+// stripInlineComment 去除引号外的行内注释（空白后跟 # 开始），保留引号内的 #。
+func stripInlineComment(line string) string {
+	runes := []rune(line)
+	var quote rune
+	escaped := false
+	prevSpace := true
+	for i, r := range runes {
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' && quote == '"' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote = 0
+			}
+			prevSpace = false
+			continue
+		}
+		switch r {
+		case '"', '\'':
+			quote = r
+			prevSpace = false
+		case '#':
+			if prevSpace {
+				return strings.TrimSpace(string(runes[:i]))
+			}
+			prevSpace = false
+		default:
+			prevSpace = r == ' ' || r == '\t'
+		}
+	}
+	return strings.TrimSpace(line)
 }
 
 func splitDirective(line string) (key, value string, err error) {

@@ -54,13 +54,21 @@ Host "quoted-alias"
 
 Host=eq-alias
     HostName=h2
+
+Host tab-alias	# 行内注释
+    HostName 3.3.3.3
+    User tabuser # 注释
+
+Host hash-alias
+    HostName 4.4.4.4
+    IdentityFile "/home/u/my #key"
 `
 	entries, err := Parse(strings.NewReader(content))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if len(entries) != 6 {
-		t.Fatalf("entries = %d, want 6: %+v", len(entries), entries)
+	if len(entries) != 8 {
+		t.Fatalf("entries = %d, want 8: %+v", len(entries), entries)
 	}
 	byAlias := map[string]Entry{}
 	for _, e := range entries {
@@ -93,6 +101,17 @@ Host=eq-alias
 	eq := byAlias["eq-alias"]
 	if eq.HostName != "h2" {
 		t.Fatalf("等号语法解析不符: %+v", eq)
+	}
+	tab := byAlias["tab-alias"]
+	if tab.HostName != "3.3.3.3" || tab.User != "tabuser" {
+		t.Fatalf("制表符行内注释解析不符: %+v", tab)
+	}
+	if _, ok := byAlias["#"]; ok {
+		t.Fatal("行内注释不应作为 Host 别名")
+	}
+	hash := byAlias["hash-alias"]
+	if hash.IdentityFile != "/home/u/my #key" {
+		t.Fatalf("引号内 # 不应被截断: %+v", hash)
 	}
 }
 
