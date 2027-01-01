@@ -30,6 +30,8 @@ func (a *App) View() string {
 		return a.viewForm()
 	case modeConfirmDelete:
 		return a.viewDeleteConfirm()
+	case modeRenameGroup:
+		return a.viewRenameGroup()
 	default:
 		return a.viewList()
 	}
@@ -252,7 +254,7 @@ func (a *App) footerText() string {
 	}
 	if row, ok := a.currentRow(); ok {
 		if row.Kind == RowKindGroup {
-			return " Space/Enter 折叠 · ←→ 折叠/展开 · J/K 调整分组顺序 · a 新增 · / 搜索 · q 退出"
+			return " Space/Enter 折叠 · ←→ 折叠/展开 · J/K 调序 · e 重命名 · a 新增 · / 搜索 · q 退出"
 		}
 		return " Enter 登录 · e 编辑 · d 删除 · Space 折叠组 · J/K 调整顺序 · a 新增 · / 搜索 · q 退出"
 	}
@@ -296,6 +298,37 @@ func (a *App) viewForm() string {
 		lines = append(lines, styleError.Render(fitDisplay("错误: "+f.errMsg, width)))
 	}
 	lines = append(lines, styleMuted.Render(fitDisplay(" Tab/↑↓ 切换字段 · Enter 保存 · Esc 取消", width)))
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (a *App) viewRenameGroup() string {
+	width := a.width
+	if width <= 0 {
+		width = 80
+	}
+	height := a.height
+	if height <= 0 {
+		height = 24
+	}
+	lines := []string{
+		styleTitle.Render(fitDisplay("重命名分组: "+a.renameTarget, width)),
+		"",
+	}
+	label := padDisplay("新分组名", 10)
+	lines = append(lines, styleFocus.Render("> ")+label+" "+a.renameInput.View())
+
+	hint := "尚无已有分组"
+	if names := a.groupNames(); len(names) > 0 {
+		hint = "已有分组: " + strings.Join(names, " / ") + "（改名到已有分组将合并）"
+	}
+	lines = append(lines, "", styleMuted.Render(fitDisplay(hint, width)))
+	if a.renameErr != "" {
+		lines = append(lines, styleError.Render(fitDisplay("错误: "+a.renameErr, width)))
+	}
+	lines = append(lines, styleMuted.Render(fitDisplay(" Enter 保存 · Esc 取消", width)))
 	if len(lines) > height {
 		lines = lines[:height]
 	}

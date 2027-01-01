@@ -31,9 +31,12 @@ type downloadSource struct {
 }
 
 func runPut(args []string) error {
-	name, sources, target, recursive, yes, err := parseTransferArgs("put", args)
+	name, sources, target, recursive, resume, yes, err := parseTransferArgs("put", args)
 	if err != nil {
 		return err
+	}
+	if resume && yes {
+		return errors.New("-c/--continue 与 -y/--yes 不能同时使用")
 	}
 
 	prepared := make([]uploadSource, 0, len(sources))
@@ -100,29 +103,31 @@ func runPut(args []string) error {
 		dests[0] = target
 	}
 
-	var conflicts []string
-	for i, src := range prepared {
-		if src.isDir {
-			items, err := sc.UploadConflicts(src.local, dests[i])
+	if !resume {
+		var conflicts []string
+		for i, src := range prepared {
+			if src.isDir {
+				items, err := sc.UploadConflicts(src.local, dests[i])
+				if err != nil {
+					return err
+				}
+				conflicts = append(conflicts, items...)
+				continue
+			}
+			info, exists, err := sc.StatRemote(dests[i])
 			if err != nil {
 				return err
 			}
-			conflicts = append(conflicts, items...)
-			continue
+			if exists {
+				if info.IsDir() {
+					return fmt.Errorf("远程目标 %s 是目录，请指定完整文件名", dests[i])
+				}
+				conflicts = append(conflicts, dests[i])
+			}
 		}
-		info, exists, err := sc.StatRemote(dests[i])
-		if err != nil {
+		if err := confirmIfConflicts(conflicts, yes, "远程", "上传"); err != nil {
 			return err
 		}
-		if exists {
-			if info.IsDir() {
-				return fmt.Errorf("远程目标 %s 是目录，请指定完整文件名", dests[i])
-			}
-			conflicts = append(conflicts, dests[i])
-		}
-	}
-	if err := confirmIfConflicts(conflicts, yes, "远程", "上传"); err != nil {
-		return err
 	}
 
 	totalFiles := 0
@@ -130,7 +135,14 @@ func runPut(args []string) error {
 	for i, src := range prepared {
 		if src.isDir {
 			progress := newLazyProgressUpdater(os.Stderr, "上传")
-			files, bytes, err := sc.UploadRecursive(src.local, dests[i], progress.update)
+			var files int
+			var bytes int64
+			var err error
+			if resume {
+				files, bytes, err = sc.UploadRecursiveResume(src.local, dests[i], progress.update)
+			} else {
+				files, bytes, err = sc.UploadRecursive(src.local, dests[i], progress.update)
+			}
 			progress.finish(err == nil)
 			if err != nil {
 				return err
@@ -140,7 +152,13 @@ func runPut(args []string) error {
 			continue
 		}
 		progress := newProgressUpdater(os.Stderr, "上传", src.info.Size())
-		n, err := sc.Upload(src.local, dests[i], progress.update)
+		var n int64
+		var err error
+		if resume {
+			n, err = sc.UploadResume(src.local, dests[i], progress.update)
+		} else {
+			n, err = sc.Upload(src.local, dests[i], progress.update)
+		}
 		progress.finish(err == nil)
 		if err != nil {
 			return err
@@ -158,9 +176,12 @@ func runPut(args []string) error {
 }
 
 func runGet(args []string) error {
-	name, sources, target, recursive, yes, err := parseTransferArgs("get", args)
+	name, sources, target, recursive, resume, yes, err := parseTransferArgs("get", args)
 	if err != nil {
 		return err
+	}
+	if resume && yes {
+		return errors.New("-c/--continue 与 -y/--yes 不能同时使用")
 	}
 
 	db, err := openDB()
@@ -233,28 +254,30 @@ func runGet(args []string) error {
 		dests[0] = target
 	}
 
-	var conflicts []string
-	for i, src := range prepared {
-		if src.isDir {
-			items, err := sc.DownloadConflicts(src.remote, dests[i])
-			if err != nil {
-				return err
+	if !resume {
+		var conflicts []string
+		for i, src := range prepared {
+			if src.isDir {
+				items, err := sc.DownloadConflicts(src.remote, dests[i])
+				if err != nil {
+					return err
+				}
+				conflicts = append(conflicts, items...)
+				continue
 			}
-			conflicts = append(conflicts, items...)
-			continue
-		}
-		info, err := os.Stat(dests[i])
-		if err == nil {
-			if info.IsDir() {
-				return fmt.Errorf("本地目标 %s 是目录，请指定完整文件名", dests[i])
+			info, err := os.Stat(dests[i])
+			if err == nil {
+				if info.IsDir() {
+					return fmt.Errorf("本地目标 %s 是目录，请指定完整文件名", dests[i])
+				}
+				conflicts = append(conflicts, dests[i])
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("检查本地路径 %s 失败: %w", dests[i], err)
 			}
-			conflicts = append(conflicts, dests[i])
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("检查本地路径 %s 失败: %w", dests[i], err)
 		}
-	}
-	if err := confirmIfConflicts(conflicts, yes, "本地", "下载"); err != nil {
-		return err
+		if err := confirmIfConflicts(conflicts, yes, "本地", "下载"); err != nil {
+			return err
+		}
 	}
 
 	totalFiles := 0
@@ -262,7 +285,14 @@ func runGet(args []string) error {
 	for i, src := range prepared {
 		if src.isDir {
 			progress := newLazyProgressUpdater(os.Stderr, "下载")
-			files, bytes, err := sc.DownloadRecursive(src.remote, dests[i], progress.update)
+			var files int
+			var bytes int64
+			var err error
+			if resume {
+				files, bytes, err = sc.DownloadRecursiveResume(src.remote, dests[i], progress.update)
+			} else {
+				files, bytes, err = sc.DownloadRecursive(src.remote, dests[i], progress.update)
+			}
 			progress.finish(err == nil)
 			if err != nil {
 				return err
@@ -272,7 +302,13 @@ func runGet(args []string) error {
 			continue
 		}
 		progress := newProgressUpdater(os.Stderr, "下载", src.info.Size())
-		n, err := sc.Download(src.remote, dests[i], progress.update)
+		var n int64
+		var err error
+		if resume {
+			n, err = sc.DownloadResume(src.remote, dests[i], progress.update)
+		} else {
+			n, err = sc.Download(src.remote, dests[i], progress.update)
+		}
 		progress.finish(err == nil)
 		if err != nil {
 			return err
@@ -300,12 +336,14 @@ func lookupServer(db *store.DB, name string) (*store.Server, error) {
 	return srv, nil
 }
 
-func parseTransferArgs(cmd string, args []string) (name string, sources []string, target string, recursive, yes bool, err error) {
+func parseTransferArgs(cmd string, args []string) (name string, sources []string, target string, recursive, resume, yes bool, err error) {
 	var pos []string
 	for _, a := range args {
 		switch a {
 		case "-r", "--recursive":
 			recursive = true
+		case "-c", "--continue":
+			resume = true
 		case "-y", "--yes":
 			yes = true
 		default:
@@ -318,13 +356,13 @@ func parseTransferArgs(cmd string, args []string) (name string, sources []string
 	}
 	if len(pos) < 3 {
 		if cmd == "get" {
-			err = errors.New("用法: conch get <name> <remote> [<remote>...] <local> [-r] [-y]")
+			err = errors.New("用法: conch get <name> <remote> [<remote>...] <local> [-r] [-c] [-y]")
 		} else {
-			err = errors.New("用法: conch put <name> <local> [<local>...] <remote> [-r] [-y]")
+			err = errors.New("用法: conch put <name> <local> [<local>...] <remote> [-r] [-c] [-y]")
 		}
 		return
 	}
-	return pos[0], pos[1 : len(pos)-1], pos[len(pos)-1], recursive, yes, nil
+	return pos[0], pos[1 : len(pos)-1], pos[len(pos)-1], recursive, resume, yes, nil
 }
 
 func localBase(p string) (string, error) {

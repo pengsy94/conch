@@ -374,6 +374,112 @@ func equal(a, b []string) bool {
 	return true
 }
 
+func TestRenameGroup(t *testing.T) {
+	db := openTestDB(t)
+	a1 := &Server{Name: "a1", GroupName: "old", Host: "h", Port: 22, Username: "u"}
+	a2 := &Server{Name: "a2", GroupName: "old", Host: "h", Port: 22, Username: "u"}
+	b1 := &Server{Name: "b1", GroupName: "target", Host: "h", Port: 22, Username: "u"}
+	u1 := &Server{Name: "u1", GroupName: "", Host: "h", Port: 22, Username: "u"}
+	for _, s := range []*Server{a1, a2, b1, u1} {
+		if err := db.CreateServer(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 改名到不存在的新组
+	n, err := db.RenameGroup("old", "renamed")
+	if err != nil || n != 2 {
+		t.Fatalf("RenameGroup: n=%d err=%v", n, err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"renamed/a1", "renamed/a2", "target/b1", "/u1"}) {
+		t.Fatalf("改名后顺序不符: %v", got)
+	}
+
+	// 合并到已有分组：原组服务器追加到目标组末尾
+	n, err = db.RenameGroup("renamed", "target")
+	if err != nil || n != 2 {
+		t.Fatalf("合并 RenameGroup: n=%d err=%v", n, err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"target/b1", "target/a1", "target/a2", "/u1"}) {
+		t.Fatalf("合并后顺序不符: %v", got)
+	}
+	// 同组排序值应连续，且组顺序统一为目标组的 group_order
+	for i, name := range []string{"b1", "a1", "a2"} {
+		s, err := db.GetServerByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.SortOrder != i || s.GroupOrder != 1 {
+			t.Fatalf("%s 顺序字段不符: %+v", name, s)
+		}
+	}
+
+	if _, err := db.RenameGroup("", "x"); err == nil {
+		t.Fatal("未分组应不允许重命名")
+	}
+	if _, err := db.RenameGroup("target", "  "); err == nil {
+		t.Fatal("新分组名为空应报错")
+	}
+	if n, err := db.RenameGroup("target", "target"); err != nil || n != 0 {
+		t.Fatalf("同名重命名应无操作: n=%d err=%v", n, err)
+	}
+	if _, err := db.RenameGroup("missing", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在分组应返回 ErrNotFound: %v", err)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	db := openTestDB(t)
+	if _, ok, err := db.GetSetting("k"); err != nil || ok {
+		t.Fatalf("初始应不存在: ok=%v err=%v", ok, err)
+	}
+	if err := db.SetSetting("k", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, err := db.GetSetting("k"); err != nil || !ok || v != "v1" {
+		t.Fatalf("读取设置不符: v=%q ok=%v err=%v", v, ok, err)
+	}
+	if err := db.SetSetting("k", "v2"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, _ := db.GetSetting("k"); v != "v2" {
+		t.Fatalf("更新设置不符: %q", v)
+	}
+}
+
+func TestMigrateV2ToV3(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conch.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(schemaV1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(migrationV2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO servers (name, group_name, host, port, username) VALUES ('old', 'g', 'h', 22, 'u')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA user_version = 2`); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open v2 db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.GetServerByName("old"); err != nil {
+		t.Fatalf("旧记录应保留: %v", err)
+	}
+	if err := db.SetSetting("collapsed", "{}"); err != nil {
+		t.Fatalf("迁移后 settings 表应可用: %v", err)
+	}
+}
+
 func TestKnownHosts(t *testing.T) {
 	db := openTestDB(t)
 	if _, ok, err := db.GetKnownHost("1.2.3.4:22"); err != nil || ok {

@@ -47,22 +47,26 @@ func TestSplitAddArgs(t *testing.T) {
 }
 
 func TestParseTransferArgs(t *testing.T) {
-	name, sources, target, recursive, yes, err := parseTransferArgs("put", []string{"srv", "local.txt", "/remote/a.txt", "-y"})
-	if err != nil || name != "srv" || len(sources) != 1 || sources[0] != "local.txt" || target != "/remote/a.txt" || recursive || !yes {
-		t.Fatalf("put 解析不符: name=%s sources=%v target=%s r=%v y=%v err=%v", name, sources, target, recursive, yes, err)
+	name, sources, target, recursive, resume, yes, err := parseTransferArgs("put", []string{"srv", "local.txt", "/remote/a.txt", "-y"})
+	if err != nil || name != "srv" || len(sources) != 1 || sources[0] != "local.txt" || target != "/remote/a.txt" || recursive || resume || !yes {
+		t.Fatalf("put 解析不符: name=%s sources=%v target=%s r=%v c=%v y=%v err=%v", name, sources, target, recursive, resume, yes, err)
 	}
-	name, sources, target, recursive, yes, err = parseTransferArgs("get", []string{"-r", "srv", "/remote/a.txt", "local.txt"})
-	if err != nil || name != "srv" || len(sources) != 1 || sources[0] != "/remote/a.txt" || target != "local.txt" || !recursive || yes {
-		t.Fatalf("get 解析不符: name=%s sources=%v target=%s r=%v y=%v err=%v", name, sources, target, recursive, yes, err)
+	name, sources, target, recursive, resume, yes, err = parseTransferArgs("get", []string{"-r", "srv", "/remote/a.txt", "local.txt"})
+	if err != nil || name != "srv" || len(sources) != 1 || sources[0] != "/remote/a.txt" || target != "local.txt" || !recursive || resume || yes {
+		t.Fatalf("get 解析不符: name=%s sources=%v target=%s r=%v c=%v y=%v err=%v", name, sources, target, recursive, resume, yes, err)
 	}
-	name, sources, target, _, _, err = parseTransferArgs("put", []string{"srv", "a.txt", "b.txt", "/remote/dir"})
+	name, sources, target, recursive, resume, yes, err = parseTransferArgs("put", []string{"srv", "local.txt", "/remote/a.txt", "-c"})
+	if err != nil || !resume || recursive || yes {
+		t.Fatalf("put -c 解析不符: r=%v c=%v y=%v err=%v", recursive, resume, yes, err)
+	}
+	name, sources, target, _, _, _, err = parseTransferArgs("put", []string{"srv", "a.txt", "b.txt", "/remote/dir"})
 	if err != nil || name != "srv" || len(sources) != 2 || sources[0] != "a.txt" || sources[1] != "b.txt" || target != "/remote/dir" {
 		t.Fatalf("多文件 put 解析不符: name=%s sources=%v target=%s err=%v", name, sources, target, err)
 	}
-	if _, _, _, _, _, err := parseTransferArgs("put", []string{"srv", "only-two"}); err == nil {
+	if _, _, _, _, _, _, err := parseTransferArgs("put", []string{"srv", "only-two"}); err == nil {
 		t.Fatal("参数不足应报错")
 	}
-	if _, _, _, _, _, err := parseTransferArgs("get", []string{"srv", "a", "b", "-z"}); err == nil {
+	if _, _, _, _, _, _, err := parseTransferArgs("get", []string{"srv", "a", "b", "-z"}); err == nil {
 		t.Fatal("未知选项应报错")
 	}
 }

@@ -3,6 +3,7 @@ package sftp
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -204,6 +205,15 @@ func (c *Client) DownloadConflicts(remoteRoot, localRoot string) ([]string, erro
 // UploadRecursive 将本地目录内容镜像上传到远程目录，保留目录结构与空目录，不跟随符号链接。
 // progress 收到整棵目录树累计的 (done, total) 字节数。
 func (c *Client) UploadRecursive(localRoot, remoteRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	return c.uploadRecursive(localRoot, remoteRoot, false, progress)
+}
+
+// UploadRecursiveResume 递归上传并支持逐文件断点续传（远程同大小文件跳过，较小文件续传）。
+func (c *Client) UploadRecursiveResume(localRoot, remoteRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	return c.uploadRecursive(localRoot, remoteRoot, true, progress)
+}
+
+func (c *Client) uploadRecursive(localRoot, remoteRoot string, resume bool, progress ProgressFunc) (files int, totalBytes int64, err error) {
 	entries, err := c.PlanUpload(localRoot)
 	if err != nil {
 		return 0, 0, err
@@ -243,15 +253,54 @@ func (c *Client) UploadRecursive(localRoot, remoteRoot string, progress Progress
 			}
 		}
 		localPath := filepath.Join(localRoot, filepath.FromSlash(e.Rel))
+		var offset int64
+		openFlags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		if resume {
+			info, exists, err := c.statAbs(target)
+			if err != nil {
+				return files, tracker.copied.Load(), err
+			}
+			if exists {
+				if info.IsDir() {
+					return files, tracker.copied.Load(), fmt.Errorf("远程目标 %s 是目录，无法覆盖为文件", target)
+				}
+				if info.Mode().IsRegular() {
+					switch {
+					case info.Size() == e.Size:
+						tracker.copied.Add(e.Size)
+						files++
+						continue
+					case info.Size() > 0 && info.Size() < e.Size:
+						offset = info.Size()
+						openFlags = os.O_WRONLY | os.O_CREATE
+					}
+				}
+			}
+		}
+
 		src, err := os.Open(localPath)
 		if err != nil {
 			return files, tracker.copied.Load(), fmt.Errorf("打开本地文件 %s 失败: %w", localPath, err)
 		}
-		dst, err := c.sc.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+		if offset > 0 {
+			if _, err := src.Seek(offset, io.SeekStart); err != nil {
+				_ = src.Close()
+				return files, tracker.copied.Load(), fmt.Errorf("定位本地文件 %s 续传偏移失败: %w", localPath, err)
+			}
+		}
+		dst, err := c.sc.OpenFile(target, openFlags)
 		if err != nil {
 			_ = src.Close()
 			return files, tracker.copied.Load(), fmt.Errorf("打开远程文件 %s 失败: %w", target, err)
 		}
+		if offset > 0 {
+			if _, err := dst.Seek(offset, io.SeekStart); err != nil {
+				_ = src.Close()
+				_ = dst.Close()
+				return files, tracker.copied.Load(), fmt.Errorf("定位远程文件 %s 续传偏移失败: %w", target, err)
+			}
+		}
+		tracker.copied.Add(offset)
 		_, copyErr := dst.ReadFrom(&progressReader{r: src, tracker: tracker})
 		closeRemoteErr := dst.Close()
 		_ = src.Close()
@@ -272,6 +321,15 @@ func (c *Client) UploadRecursive(localRoot, remoteRoot string, progress Progress
 // DownloadRecursive 将远程目录内容镜像下载到本地目录，保留目录结构与空目录，不跟随符号链接。
 // progress 收到整棵目录树累计的 (done, total) 字节数。
 func (c *Client) DownloadRecursive(remoteRoot, localRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	return c.downloadRecursive(remoteRoot, localRoot, false, progress)
+}
+
+// DownloadRecursiveResume 递归下载并支持逐文件断点续传（本地同大小文件跳过，较小文件续传）。
+func (c *Client) DownloadRecursiveResume(remoteRoot, localRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	return c.downloadRecursive(remoteRoot, localRoot, true, progress)
+}
+
+func (c *Client) downloadRecursive(remoteRoot, localRoot string, resume bool, progress ProgressFunc) (files int, totalBytes int64, err error) {
 	entries, err := c.PlanDownload(remoteRoot)
 	if err != nil {
 		return 0, 0, err
@@ -313,15 +371,53 @@ func (c *Client) DownloadRecursive(remoteRoot, localRoot string, progress Progre
 			}
 		}
 		remotePath := path.Join(absRemoteRoot, e.Rel)
+		var offset int64
+		openFlags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		if resume {
+			info, err := os.Stat(localPath)
+			if err == nil {
+				if info.IsDir() {
+					return files, tracker.copied.Load(), fmt.Errorf("本地目标 %s 是目录，无法覆盖为文件", localPath)
+				}
+				if info.Mode().IsRegular() {
+					switch {
+					case info.Size() == e.Size:
+						tracker.copied.Add(e.Size)
+						files++
+						continue
+					case info.Size() > 0 && info.Size() < e.Size:
+						offset = info.Size()
+						openFlags = os.O_WRONLY | os.O_CREATE
+					}
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return files, tracker.copied.Load(), fmt.Errorf("检查本地文件 %s 失败: %w", localPath, err)
+			}
+		}
+
 		src, err := c.sc.Open(remotePath)
 		if err != nil {
 			return files, tracker.copied.Load(), fmt.Errorf("打开远程文件 %s 失败: %w", remotePath, err)
 		}
-		dst, err := os.OpenFile(localPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+		if offset > 0 {
+			if _, err := src.Seek(offset, io.SeekStart); err != nil {
+				_ = src.Close()
+				return files, tracker.copied.Load(), fmt.Errorf("定位远程文件 %s 续传偏移失败: %w", remotePath, err)
+			}
+		}
+		dst, err := os.OpenFile(localPath, openFlags, 0o644)
 		if err != nil {
 			_ = src.Close()
 			return files, tracker.copied.Load(), fmt.Errorf("打开本地文件 %s 失败: %w", localPath, err)
 		}
+		if offset > 0 {
+			if _, err := dst.Seek(offset, io.SeekStart); err != nil {
+				_ = src.Close()
+				_ = dst.Close()
+				return files, tracker.copied.Load(), fmt.Errorf("定位本地文件 %s 续传偏移失败: %w", localPath, err)
+			}
+		}
+		tracker.copied.Add(offset)
 		_, copyErr := src.WriteTo(&progressWriter{w: dst, tracker: tracker})
 		closeLocalErr := dst.Close()
 		_ = src.Close()

@@ -454,6 +454,152 @@ func TestReorderDisabledWhileFiltered(t *testing.T) {
 	}
 }
 
+func TestCollapsedPersistence(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "a1", GroupName: "alpha", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "b1", GroupName: "beta", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "u1", GroupName: "", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	// 默认：alpha/beta 折叠，未分组展开
+	app.cursor = 0
+	keyPress(app, tea.KeyMsg{Type: tea.KeySpace}) // 展开 alpha
+	if app.collapsed["alpha"] {
+		t.Fatal("按空格应展开 alpha")
+	}
+
+	// 重新创建模型，展开状态应从 SQLite 恢复
+	app2, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app2.collapsed["alpha"] {
+		t.Fatalf("alpha 展开状态应已持久化: %+v", app2.collapsed)
+	}
+	if !app2.collapsed["beta"] {
+		t.Fatalf("beta 应保持折叠: %+v", app2.collapsed)
+	}
+	if !equalStrings(rowSummary(app2.rows), []string{"v alpha (1)", "  a1", "> beta (1)", "v (未分组) (1)", "  u1"}) {
+		t.Fatalf("恢复后的行不符: %v", rowSummary(app2.rows))
+	}
+
+	// 再折叠 alpha 并持久化
+	app2.cursor = 0
+	keyPress(app2, tea.KeyMsg{Type: tea.KeySpace})
+	app3, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app3.collapsed["alpha"] {
+		t.Fatalf("alpha 折叠状态应已持久化: %+v", app3.collapsed)
+	}
+}
+
+func TestRenameGroupInTUI(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "a1", GroupName: "alpha", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "b1", GroupName: "beta", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "u1", GroupName: "", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 组行按 e 打开重命名
+	app.cursor = 0
+	keyPress(app, runeKey("e"))
+	if app.mode != modeRenameGroup || app.renameTarget != "alpha" {
+		t.Fatalf("应在重命名分组: mode=%v target=%q", app.mode, app.renameTarget)
+	}
+	app.renameInput.SetValue("gamma")
+	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modeList {
+		t.Fatalf("保存后应回列表: mode=%v err=%q", app.mode, app.renameErr)
+	}
+	srv, err := db.GetServerByName("a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.GroupName != "gamma" {
+		t.Fatalf("服务器分组未更新: %q", srv.GroupName)
+	}
+	row, ok := app.currentRow()
+	if !ok || row.Kind != RowKindGroup || row.Group.Name != "gamma" {
+		t.Fatalf("光标应定位到重命名后的分组行: %+v", row)
+	}
+
+	// Esc 取消
+	keyPress(app, runeKey("e"))
+	app.renameInput.SetValue("should-not-apply")
+	keyPress(app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.mode != modeList || app.status != "已取消" {
+		t.Fatalf("Esc 应取消重命名: mode=%v status=%q", app.mode, app.status)
+	}
+	srv, _ = db.GetServerByName("a1")
+	if srv.GroupName != "gamma" {
+		t.Fatalf("取消后不应修改分组: %q", srv.GroupName)
+	}
+
+	// 空名称校验
+	keyPress(app, runeKey("e"))
+	app.renameInput.SetValue("   ")
+	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modeRenameGroup || !strings.Contains(app.renameErr, "不能为空") {
+		t.Fatalf("空名称应校验失败: mode=%v err=%q", app.mode, app.renameErr)
+	}
+	keyPress(app, tea.KeyMsg{Type: tea.KeyEsc})
+
+	// 未分组不可重命名
+	ungroupedIdx := -1
+	for i, r := range app.rows {
+		if r.Kind == RowKindGroup && r.Group.Name == "" {
+			ungroupedIdx = i
+		}
+	}
+	if ungroupedIdx < 0 {
+		t.Fatalf("应存在未分组组行: %v", rowSummary(app.rows))
+	}
+	app.cursor = ungroupedIdx
+	keyPress(app, runeKey("e"))
+	if app.mode != modeList || !strings.Contains(app.status, "未分组") {
+		t.Fatalf("未分组应拒绝重命名: mode=%v status=%q", app.mode, app.status)
+	}
+
+	// 过滤状态下不可重命名
+	app.filter = "a1"
+	app.rebuild()
+	app.cursor = 0
+	keyPress(app, runeKey("e"))
+	if app.mode != modeList || !strings.Contains(app.status, "过滤状态") {
+		t.Fatalf("过滤状态应拒绝重命名: mode=%v status=%q", app.mode, app.status)
+	}
+}
+
+func TestMouseWheelMovesCursor(t *testing.T) {
+	app, db := newTestApp(t)
+	for i := 0; i < 10; i++ {
+		mustAddServer(t, db, &store.Server{Name: "s" + itoa(i), GroupName: "", Host: "h", Port: 22, Username: "u"})
+	}
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	keyPress(app, tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	if app.cursor != 3 {
+		t.Fatalf("滚轮向下后 cursor=%d, want 3", app.cursor)
+	}
+	keyPress(app, tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	if app.cursor != 0 {
+		t.Fatalf("滚轮向上后 cursor=%d, want 0", app.cursor)
+	}
+	// 搜索输入态下滚轮不移动光标
+	keyPress(app, runeKey("/"))
+	before := app.cursor
+	keyPress(app, tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	if app.cursor != before {
+		t.Fatalf("输入态滚轮不应移动光标: %d -> %d", before, app.cursor)
+	}
+}
+
 func TestListOpenFileManagerKey(t *testing.T) {
 	app, db := newTestApp(t)
 	mustAddServer(t, db, &store.Server{Name: "web", GroupName: "", Host: "h", Port: 22, Username: "u"})

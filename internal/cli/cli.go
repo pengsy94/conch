@@ -29,8 +29,9 @@ const usage = `conch — 海螺：命令行 SSH 连接管理器
   conch add <name> --host <host> --user <user> [选项]
   conch ls                                       列出所有服务器
   conch rm <name>                                删除指定服务器
-  conch put <name> <local> <remote> [-r] [-y]    上传文件或目录（多源时目标为目录）
-  conch get <name> <remote> <local> [-r] [-y]    下载文件或目录（多源时目标为目录）
+  conch put <name> <local> <remote> [-r] [-c] [-y]  上传文件或目录（多源时目标为目录）
+  conch get <name> <remote> <local> [-r] [-c] [-y]  下载文件或目录（多源时目标为目录）
+  conch import-ssh-config [path]                 从 ~/.ssh/config 导入服务器（按别名前缀分组）
   conch version                                  显示版本
   conch help                                     显示本帮助
 
@@ -43,6 +44,11 @@ add 选项:
   --password-stdin     从标准输入读取密码（适合脚本/管道）
   --identity <path>    私钥路径（可选）
   --note <note>        备注（可选）
+
+put/get 选项:
+  -r, --recursive      递归传输目录（目标即镜像目录）
+  -c, --continue       断点续传（已存在且小于源的文件接着传，不弹覆盖确认）
+  -y, --yes            直接覆盖已存在目标，不再询问
 `
 
 // Run 是 CLI 入口：无参数进入 TUI 列表。
@@ -61,6 +67,8 @@ func Run(args []string) error {
 		return runPut(args[1:])
 	case "get":
 		return runGet(args[1:])
+	case "import-ssh-config", "import-ssh":
+		return runImportSSHConfig(args[1:])
 	case "version", "--version", "-v":
 		fmt.Printf("conch %s\n", Version)
 		return nil

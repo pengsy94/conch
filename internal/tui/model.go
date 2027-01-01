@@ -1,16 +1,21 @@
 package tui
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"conch/internal/crypto"
 	"conch/internal/store"
 )
+
+const collapsedSettingKey = "collapsed_groups"
 
 type mode int
 
@@ -19,6 +24,7 @@ const (
 	modeSearch
 	modeForm
 	modeConfirmDelete
+	modeRenameGroup
 )
 
 // App 是 TUI 列表页的 bubbletea 模型。
@@ -38,12 +44,16 @@ type App struct {
 	form         *Form
 	deleteTarget *store.Server
 
+	renameTarget string
+	renameInput  textinput.Model
+	renameErr    string
+
 	status   string
 	selected *store.Server
 	filesReq *store.Server
 }
 
-// New 创建 TUI 模型并从数据库加载服务器。
+// New 创建 TUI 模型并从数据库加载服务器与持久化的折叠状态。
 func New(db *store.DB) (*App, error) {
 	a := &App{
 		db:        db,
@@ -51,10 +61,27 @@ func New(db *store.DB) (*App, error) {
 		width:     80,
 		height:    24,
 	}
+	if raw, ok, err := db.GetSetting(collapsedSettingKey); err == nil && ok {
+		var saved map[string]bool
+		if json.Unmarshal([]byte(raw), &saved) == nil && saved != nil {
+			a.collapsed = saved
+		}
+	}
 	if err := a.reload(); err != nil {
 		return nil, err
 	}
 	return a, nil
+}
+
+func (a *App) saveCollapsed() {
+	if a.db == nil {
+		return
+	}
+	data, err := json.Marshal(a.collapsed)
+	if err != nil {
+		return
+	}
+	_ = a.db.SetSetting(collapsedSettingKey, string(data))
 }
 
 func (a *App) reload() error {
@@ -79,6 +106,7 @@ func (a *App) reload() error {
 		}
 	}
 	a.collapsed = current
+	a.saveCollapsed()
 	a.rebuild()
 	return nil
 }
@@ -114,7 +142,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.form != nil {
 			a.form.setWidth(msg.Width)
 		}
+		if a.mode == modeRenameGroup {
+			a.renameInput.Width = renameInputWidth(msg.Width)
+		}
 		a.rebuild()
+		return a, nil
+	case tea.MouseMsg:
+		if a.mode == modeList {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				a.moveCursor(-3)
+			case tea.MouseButtonWheelDown:
+				a.moveCursor(3)
+			}
+		}
 		return a, nil
 	case tea.KeyMsg:
 		switch a.mode {
@@ -126,10 +167,17 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a.updateForm(msg)
 		case modeConfirmDelete:
 			return a.updateDeleteConfirm(msg)
+		case modeRenameGroup:
+			return a.updateRenameGroup(msg)
 		}
 	}
 	if a.mode == modeForm && a.form != nil {
 		return a, a.form.Forward(msg)
+	}
+	if a.mode == modeRenameGroup {
+		var cmd tea.Cmd
+		a.renameInput, cmd = a.renameInput.Update(msg)
+		return a, cmd
 	}
 	return a, nil
 }
@@ -181,8 +229,8 @@ func (a *App) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return a, nil
 		}
-		if row.Kind != RowKindServer {
-			a.status = "请将光标移到服务器行再编辑"
+		if row.Kind == RowKindGroup {
+			a.openRenameGroup(row.Group.Name)
 			return a, nil
 		}
 		a.openForm(row.Server)
@@ -390,6 +438,7 @@ func (a *App) setGroupCollapsed(groupName string, collapse bool) {
 		return
 	}
 	a.collapsed[groupName] = collapse
+	a.saveCollapsed()
 	a.rebuild()
 	// 折叠/展开后把光标定位到该组行，避免指向被隐藏的服务器行。
 	for i, r := range a.rows {
@@ -403,6 +452,92 @@ func (a *App) setGroupCollapsed(groupName string, collapse bool) {
 	a.offset = EnsureVisible(a.cursor, a.offset, height)
 	a.offset = ClampOffset(a.offset, len(a.rows), height)
 	a.status = ""
+}
+
+func renameInputWidth(width int) int {
+	w := width - 20
+	if w < 10 {
+		w = 10
+	}
+	if w > 60 {
+		w = 60
+	}
+	return w
+}
+
+func (a *App) openRenameGroup(name string) {
+	if name == "" {
+		a.status = "未分组不能重命名"
+		return
+	}
+	if a.filter != "" {
+		a.status = "过滤状态下不能重命名分组，请先清空过滤"
+		return
+	}
+	a.renameTarget = name
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.CharLimit = 32
+	ti.Width = renameInputWidth(a.width)
+	ti.SetValue(name)
+	a.renameInput = ti
+	a.renameErr = ""
+	_ = a.renameInput.Focus()
+	a.mode = modeRenameGroup
+	a.status = ""
+}
+
+func (a *App) updateRenameGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		return a, tea.Quit
+	case tea.KeyEsc:
+		a.mode = modeList
+		a.renameTarget = ""
+		a.renameErr = ""
+		a.status = "已取消"
+		return a, nil
+	case tea.KeyEnter:
+		newName := strings.TrimSpace(a.renameInput.Value())
+		if newName == "" {
+			a.renameErr = "分组名不能为空"
+			return a, nil
+		}
+		if utf8.RuneCountInString(newName) > 32 {
+			a.renameErr = "分组名不能超过 32 个字符"
+			return a, nil
+		}
+		oldName := a.renameTarget
+		if newName == oldName {
+			a.mode = modeList
+			a.renameTarget = ""
+			a.renameErr = ""
+			a.status = ""
+			return a, nil
+		}
+		if _, err := a.db.RenameGroup(oldName, newName); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				a.renameErr = "分组已不存在"
+			} else {
+				a.renameErr = err.Error()
+			}
+			return a, nil
+		}
+		a.mode = modeList
+		a.renameTarget = ""
+		a.renameErr = ""
+		if err := a.reload(); err != nil {
+			a.status = "刷新列表失败: " + err.Error()
+			return a, nil
+		}
+		a.focusGroupRow(newName)
+		a.status = fmt.Sprintf("已重命名分组: %s -> %s", oldName, newName)
+		return a, nil
+	}
+	a.renameErr = ""
+	var cmd tea.Cmd
+	a.renameInput, cmd = a.renameInput.Update(msg)
+	return a, cmd
 }
 
 func (a *App) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -583,7 +718,7 @@ func Run(db *store.DB) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	program := tea.NewProgram(app, tea.WithAltScreen())
+	program := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	final, err := program.Run()
 	if err != nil {
 		return Result{}, fmt.Errorf("TUI 运行失败: %w", err)

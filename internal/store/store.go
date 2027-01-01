@@ -12,7 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 var (
 	ErrNotFound      = errors.New("记录不存在")
@@ -101,41 +101,52 @@ func migrate(db *sql.DB) error {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("读取数据库版本失败: %w", err)
 	}
-	switch {
-	case version == schemaVersion:
+	if version == schemaVersion {
 		return nil
-	case version == 0, version == 1:
-		tx, err := db.Begin()
-		if err != nil {
-			return fmt.Errorf("开启迁移事务失败: %w", err)
-		}
-		defer func() { _ = tx.Rollback() }()
+	}
+	if version < 0 || version > schemaVersion {
+		return fmt.Errorf("不支持的数据库版本 %d（当前支持到 %d）", version, schemaVersion)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("开启迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 
-		if version == 0 {
-			if _, err := tx.Exec(schemaV1); err != nil {
-				return fmt.Errorf("初始化数据库表失败: %w", err)
-			}
+	if version == 0 {
+		if _, err := tx.Exec(schemaV1); err != nil {
+			return fmt.Errorf("初始化数据库表失败: %w", err)
 		}
+	}
+	if version < 2 {
 		if _, err := tx.Exec(migrationV2); err != nil {
 			return fmt.Errorf("迁移数据库结构到 v2 失败: %w", err)
 		}
-		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-			return fmt.Errorf("写入数据库版本失败: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("提交迁移事务失败: %w", err)
-		}
-		return nil
-	case version > schemaVersion:
-		return fmt.Errorf("数据库版本 %d 高于程序支持版本 %d，请升级 conch", version, schemaVersion)
-	default:
-		return fmt.Errorf("不支持的数据库版本 %d（当前最高 %d）", version, schemaVersion)
 	}
+	if version < 3 {
+		if _, err := tx.Exec(migrationV3); err != nil {
+			return fmt.Errorf("迁移数据库结构到 v3 失败: %w", err)
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return fmt.Errorf("写入数据库版本失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交迁移事务失败: %w", err)
+	}
+	return nil
 }
 
 const migrationV2 = `
 ALTER TABLE servers ADD COLUMN group_order INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE servers ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;
+`
+
+const migrationV3 = `
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `
 
 const schemaV1 = `
@@ -380,6 +391,125 @@ func (d *DB) UpdateServer(s *Server) error {
 	}
 	s.GroupOrder = groupOrder
 	s.SortOrder = sortOrder
+	return nil
+}
+
+// RenameGroup 批量重命名分组（更新组内全部服务器）。
+// 若 newName 已存在则合并：原组服务器按原顺序追加到目标组末尾，并沿用目标组顺序。
+func (d *DB) RenameGroup(oldName, newName string) (int64, error) {
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+	if oldName == "" {
+		return 0, fmt.Errorf("未分组不支持重命名")
+	}
+	if newName == "" {
+		return 0, fmt.Errorf("新分组名不能为空")
+	}
+	if oldName == newName {
+		return 0, nil
+	}
+
+	tx, err := d.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var targetOrder int
+	targetExists := true
+	err = tx.QueryRow(`SELECT group_order FROM servers WHERE group_name = ? ORDER BY id LIMIT 1`, newName).Scan(&targetOrder)
+	if errors.Is(err, sql.ErrNoRows) {
+		targetExists = false
+	} else if err != nil {
+		return 0, fmt.Errorf("查询目标分组失败: %w", err)
+	}
+
+	if !targetExists {
+		res, err := tx.Exec(
+			`UPDATE servers SET group_name = ?, updated_at = datetime('now') WHERE group_name = ?`,
+			newName, oldName,
+		)
+		if err != nil {
+			return 0, fmt.Errorf("重命名分组失败: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("获取更新行数失败: %w", err)
+		}
+		if n == 0 {
+			return 0, ErrNotFound
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, fmt.Errorf("提交分组重命名失败: %w", err)
+		}
+		return n, nil
+	}
+
+	rows, err := tx.Query(
+		`SELECT id FROM servers WHERE group_name = ? ORDER BY sort_order, lower(name), id`, oldName,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("查询旧分组服务器失败: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("读取旧分组服务器失败: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("遍历旧分组服务器失败: %w", err)
+	}
+	_ = rows.Close()
+	if len(ids) == 0 {
+		return 0, ErrNotFound
+	}
+
+	var maxSort int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) FROM servers WHERE group_name = ?`, newName).Scan(&maxSort); err != nil {
+		return 0, fmt.Errorf("查询目标组顺序失败: %w", err)
+	}
+	for i, id := range ids {
+		if _, err := tx.Exec(
+			`UPDATE servers SET group_name = ?, group_order = ?, sort_order = ?, updated_at = datetime('now') WHERE id = ?`,
+			newName, targetOrder, maxSort+1+i, id,
+		); err != nil {
+			return 0, fmt.Errorf("合并分组失败: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交分组合并失败: %w", err)
+	}
+	return int64(len(ids)), nil
+}
+
+// GetSetting 读取 setting 键值；不存在返回 false。
+func (d *DB) GetSetting(key string) (string, bool, error) {
+	var value string
+	err := d.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("读取设置 %s 失败: %w", key, err)
+	}
+	return value, true, nil
+}
+
+// SetSetting 写入或更新 setting 键值。
+func (d *DB) SetSetting(key, value string) error {
+	_, err := d.db.Exec(
+		`INSERT INTO settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	if err != nil {
+		return fmt.Errorf("保存设置 %s 失败: %w", key, err)
+	}
 	return nil
 }
 

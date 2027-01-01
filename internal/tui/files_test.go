@@ -304,6 +304,94 @@ func TestFileManagerUploadDownloadQueue(t *testing.T) {
 	}
 }
 
+func TestFileManagerConcurrentQueueAndResume(t *testing.T) {
+	localDir := t.TempDir()
+	files := map[string]string{"f1.txt": "one", "f2.txt": "two", "f3.txt": "three", "f4.txt": "four"}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(localDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// resume.bin 本地完整，远端预置前半部分
+	payload := make([]byte, 64*1024)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "resume.bin"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fm, root := newTestFileModel(t, localDir)
+
+	// 标记 4 个文件并发入队
+	for name := range files {
+		setPaneCursor(t, fm, 0, name)
+		fm.Update(tea.KeyMsg{Type: tea.KeySpace})
+	}
+	_, cmd := fm.Update(runeKey("u"))
+	pumpTransfers(t, fm, cmd)
+	if fm.done != 4 || fm.failed != 0 {
+		t.Fatalf("并发队列计数不符: done=%d failed=%d status=%q", fm.done, fm.failed, fm.status)
+	}
+	for name, content := range files {
+		got, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || string(got) != content {
+			t.Fatalf("并发上传 %s 内容不符: %q err=%v", name, got, err)
+		}
+	}
+
+	// 覆盖确认框按 c 断点续传
+	if err := os.WriteFile(filepath.Join(root, "resume.bin"), payload[:16*1024], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setPaneCursor(t, fm, 0, "resume.bin")
+	// 取消之前的标记，只传 resume.bin
+	for name := range files {
+		setPaneCursor(t, fm, 0, name)
+		if fm.left.marks[name] {
+			fm.Update(tea.KeyMsg{Type: tea.KeySpace})
+		}
+	}
+	setPaneCursor(t, fm, 0, "resume.bin")
+	_, cmd = fm.Update(runeKey("u"))
+	if cmd != nil || fm.confirm == nil {
+		t.Fatalf("目标已存在应弹出确认: confirm=%v cmd=%v", fm.confirm, cmd)
+	}
+	_, cmd = fm.Update(runeKey("c"))
+	pumpTransfers(t, fm, cmd)
+	if fm.done != 5 || fm.failed != 0 {
+		t.Fatalf("续传计数不符: done=%d failed=%d status=%q", fm.done, fm.failed, fm.status)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "resume.bin"))
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("续传后远端内容不符: err=%v len=%d", err, len(got))
+	}
+	if !strings.Contains(fm.status, "已完成: resume.bin") {
+		t.Fatalf("状态应提示完成: %q", fm.status)
+	}
+}
+
+func TestFileManagerMouseWheel(t *testing.T) {
+	localDir := t.TempDir()
+	for _, n := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt"} {
+		if err := os.WriteFile(filepath.Join(localDir, n), []byte(n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fm, _ := newTestFileModel(t, localDir)
+	if len(fm.left.entries) != 5 || fm.left.cursor != 0 {
+		t.Fatalf("初始本地列表不符: entries=%d cursor=%d", len(fm.left.entries), fm.left.cursor)
+	}
+	fm.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	if fm.left.cursor != 3 {
+		t.Fatalf("滚轮向下后 cursor=%d, want 3", fm.left.cursor)
+	}
+	fm.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	if fm.left.cursor != 0 {
+		t.Fatalf("滚轮向上后 cursor=%d, want 0", fm.left.cursor)
+	}
+}
+
 func TestFileManagerViewAndQuitGuard(t *testing.T) {
 	fm, _ := newTestFileModel(t, t.TempDir())
 	fm.width, fm.height = 100, 30
@@ -318,7 +406,7 @@ func TestFileManagerViewAndQuitGuard(t *testing.T) {
 	}
 
 	// 传输进行中显示进度
-	fm.running = &queuedJob{kind: kindUpload, display: "big.bin", done: 50, total: 100}
+	fm.running = []*queuedJob{{kind: kindUpload, display: "big.bin", done: 50, total: 100}}
 	view = fm.View()
 	for _, want := range []string{"队列: 上传", "50%"} {
 		if !strings.Contains(view, want) {
@@ -331,6 +419,7 @@ func TestFileManagerViewAndQuitGuard(t *testing.T) {
 		t.Fatalf("传输中 q 应被阻止: cmd=%v status=%q", cmd, fm.status)
 	}
 	fm.running = nil
+	fm.waiting = false
 	// 队列空闲后 q 退出
 	_, cmd = fm.Update(runeKey("q"))
 	if cmd == nil {

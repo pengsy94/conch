@@ -53,12 +53,15 @@ func (k transferKind) String() string {
 	return "上传"
 }
 
+const maxConcurrentTransfers = 3
+
 type queuedJob struct {
 	kind       transferKind
 	display    string
 	localPath  string
 	remotePath string
 	recursive  bool
+	resume     bool
 	done       int64
 	total      int64
 }
@@ -103,7 +106,8 @@ type FileModel struct {
 	status  string
 	confirm *confirmState
 	queue   []*queuedJob
-	running *queuedJob
+	running []*queuedJob
+	waiting bool
 	events  chan transferEvent
 	done    int
 	failed  int
@@ -143,7 +147,7 @@ func RunFiles(srv *store.Server, sc *sftpx.Client) error {
 	if err != nil {
 		return err
 	}
-	program := tea.NewProgram(fm, tea.WithAltScreen())
+	program := tea.NewProgram(fm, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("文件管理器运行失败: %w", err)
 	}
@@ -317,7 +321,7 @@ func (fm *FileModel) refreshAfterTransfer() {
 }
 
 func (fm *FileModel) hasActiveTransfers() bool {
-	return fm.running != nil || len(fm.queue) > 0
+	return len(fm.running) > 0 || len(fm.queue) > 0
 }
 
 func (fm *FileModel) Init() tea.Cmd { return nil }
@@ -332,7 +336,18 @@ func (fm *FileModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return fm, nil
 	case transferEventMsg:
+		fm.waiting = false
 		return fm.handleTransferEvent(msg.event)
+	case tea.MouseMsg:
+		if fm.confirm == nil {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				fm.movePaneCursor(-3)
+			case tea.MouseButtonWheelDown:
+				fm.movePaneCursor(3)
+			}
+		}
+		return fm, nil
 	case tea.KeyMsg:
 		if fm.confirm != nil {
 			return fm.updateConfirm(msg)
@@ -348,6 +363,14 @@ func (fm *FileModel) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		jobs := fm.confirm.jobs
 		fm.confirm = nil
 		fm.status = fmt.Sprintf("已加入队列: %d 项", len(jobs))
+		return fm, fm.enqueueJobs(jobs)
+	case "c", "C":
+		jobs := fm.confirm.jobs
+		for _, j := range jobs {
+			j.resume = true
+		}
+		fm.confirm = nil
+		fm.status = fmt.Sprintf("已加入队列: %d 项（断点续传）", len(jobs))
 		return fm, fm.enqueueJobs(jobs)
 	case "n", "N", "esc", "ctrl+c":
 		fm.confirm = nil
@@ -590,18 +613,39 @@ func (fm *FileModel) scanConflicts(jobs []*queuedJob) ([]string, error) {
 
 func (fm *FileModel) enqueueJobs(jobs []*queuedJob) tea.Cmd {
 	fm.queue = append(fm.queue, jobs...)
-	return fm.startNextJob()
+	return fm.startJobs()
 }
 
-func (fm *FileModel) startNextJob() tea.Cmd {
-	if fm.running != nil || len(fm.queue) == 0 {
-		return nil
+func (fm *FileModel) startJobs() tea.Cmd {
+	for len(fm.running) < maxConcurrentTransfers && len(fm.queue) > 0 {
+		job := fm.queue[0]
+		fm.queue = fm.queue[1:]
+		fm.running = append(fm.running, job)
+		go runTransferJob(job, fm.sc, fm.events)
 	}
-	job := fm.queue[0]
-	fm.queue = fm.queue[1:]
-	fm.running = job
-	go runTransferJob(job, fm.sc, fm.events)
-	return waitTransferEvent(fm.events)
+	if len(fm.running) > 0 && !fm.waiting {
+		fm.waiting = true
+		return waitTransferEvent(fm.events)
+	}
+	return nil
+}
+
+func (fm *FileModel) removeRunning(job *queuedJob) {
+	for i, r := range fm.running {
+		if r == job {
+			fm.running = append(fm.running[:i], fm.running[i+1:]...)
+			return
+		}
+	}
+}
+
+func (fm *FileModel) isRunning(job *queuedJob) bool {
+	for _, r := range fm.running {
+		if r == job {
+			return true
+		}
+	}
+	return false
 }
 
 func waitTransferEvent(ch <-chan transferEvent) tea.Cmd {
@@ -625,15 +669,25 @@ func runTransferJob(job *queuedJob, sc *sftpx.Client, events chan<- transferEven
 	var done int64
 	switch job.kind {
 	case kindUpload:
-		if job.recursive {
+		switch {
+		case job.recursive && job.resume:
+			_, done, err = sc.UploadRecursiveResume(job.localPath, job.remotePath, progress)
+		case job.recursive:
 			_, done, err = sc.UploadRecursive(job.localPath, job.remotePath, progress)
-		} else {
+		case job.resume:
+			done, err = sc.UploadResume(job.localPath, job.remotePath, progress)
+		default:
 			done, err = sc.Upload(job.localPath, job.remotePath, progress)
 		}
 	case kindDownload:
-		if job.recursive {
+		switch {
+		case job.recursive && job.resume:
+			_, done, err = sc.DownloadRecursiveResume(job.remotePath, job.localPath, progress)
+		case job.recursive:
 			_, done, err = sc.DownloadRecursive(job.remotePath, job.localPath, progress)
-		} else {
+		case job.resume:
+			done, err = sc.DownloadResume(job.remotePath, job.localPath, progress)
+		default:
 			done, err = sc.Download(job.remotePath, job.localPath, progress)
 		}
 	}
@@ -645,28 +699,28 @@ func runTransferJob(job *queuedJob, sc *sftpx.Client, events chan<- transferEven
 }
 
 func (fm *FileModel) handleTransferEvent(ev transferEvent) (tea.Model, tea.Cmd) {
-	if fm.running == nil || fm.running != ev.job {
-		return fm, nil
+	if !fm.isRunning(ev.job) {
+		return fm, fm.startJobs()
 	}
 	switch ev.kind {
 	case eventProgress:
 		ev.job.done = ev.done
 		ev.job.total = ev.total
-		return fm, waitTransferEvent(fm.events)
+		return fm, fm.startJobs()
 	case eventDone:
 		ev.job.done = ev.done
 		ev.job.total = ev.done
 		fm.done++
 		fm.status = "已完成: " + ev.job.display
-		fm.running = nil
+		fm.removeRunning(ev.job)
 		fm.refreshAfterTransfer()
-		return fm, fm.startNextJob()
+		return fm, fm.startJobs()
 	case eventFailed:
 		fm.failed++
 		fm.status = fmt.Sprintf("传输失败 %s: %v", ev.job.display, ev.err)
-		fm.running = nil
+		fm.removeRunning(ev.job)
 		fm.refreshAfterTransfer()
-		return fm, fm.startNextJob()
+		return fm, fm.startJobs()
 	}
 	return fm, nil
 }
@@ -806,8 +860,8 @@ func leftPadDisplay(s string, width int) string {
 
 func (fm *FileModel) renderQueueLines(width int) (string, string) {
 	var line1, line2 string
-	if fm.running != nil {
-		job := fm.running
+	if len(fm.running) > 0 {
+		job := fm.running[0]
 		pct := 0
 		if job.total > 0 {
 			p := float64(job.done) / float64(job.total)
@@ -821,12 +875,16 @@ func (fm *FileModel) renderQueueLines(width int) (string, string) {
 		bar := strings.Repeat("#", filled) + strings.Repeat("-", barW-filled)
 		line1 = fmt.Sprintf("队列: %s %s [%s] %d%% %s / %s",
 			job.kind.String(), job.display, bar, pct, formatSize(job.done), formatSize(job.total))
+		if len(fm.running) > 1 {
+			line1 += fmt.Sprintf("  +%d 运行中", len(fm.running)-1)
+		}
 	} else if len(fm.queue) > 0 {
 		line1 = fmt.Sprintf("队列: 待开始 %d 项", len(fm.queue))
 	} else {
 		line1 = "队列: 空闲"
 	}
-	line2 = fmt.Sprintf("排队 %d · 完成 %d · 失败 %d", len(fm.queue), fm.done, fm.failed)
+	line2 = fmt.Sprintf("运行 %d/%d · 排队 %d · 完成 %d · 失败 %d",
+		len(fm.running), maxConcurrentTransfers, len(fm.queue), fm.done, fm.failed)
 	return styleQueue.Render(padDisplay(" "+line1, width)), styleMuted.Render(padDisplay(" "+line2, width))
 }
 
@@ -844,6 +902,6 @@ func (fm *FileModel) viewConfirm() string {
 			fmt.Fprintf(&body, "- %s\n", c)
 		}
 	}
-	body.WriteString("\n[y/Enter] 覆盖    [n/Esc] 取消")
+	body.WriteString("\n[y/Enter] 覆盖    [c] 断点续传    [n/Esc] 取消")
 	return styleDialog.Render(body.String())
 }
