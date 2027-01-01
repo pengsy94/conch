@@ -24,6 +24,7 @@ const usage = `conch — 海螺：命令行 SSH 连接管理器
 用法:
   conch                          打开 TUI 服务器列表
   conch import-ssh-config [path] 从 ~/.ssh/config 导入服务器（按 Host 别名前缀分组；默认 ~/.ssh/config）
+  conch update [-y]              检查并在线升级到最新 Release（SHA-256 校验）
   conch version                  显示版本
   conch help                     显示本帮助
 
@@ -57,6 +58,8 @@ func Run(args []string) error {
 	switch args[0] {
 	case "import-ssh-config", "import-ssh":
 		return runImportSSHConfig(args[1:])
+	case "update", "upgrade":
+		return runUpdate(args[1:])
 	case "version", "--version", "-v":
 		fmt.Printf("conch %s (%s)\n", Version, strings.ReplaceAll(BuildDate, "T", " "))
 		return nil
@@ -87,6 +90,10 @@ func runTUI() error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
+
+	if maybeAutoUpdate(db) {
+		return nil
+	}
 
 	for {
 		result, err := tui.Run(db)

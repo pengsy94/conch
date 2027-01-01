@@ -10,10 +10,12 @@ import (
 
 	"conch/internal/cli"
 	"conch/internal/term"
+	"conch/internal/update"
 )
 
 func main() {
 	term.Init()
+	update.CleanupOldExecutable()
 	defer func() {
 		if r := recover(); r != nil {
 			writePanicLog(r)

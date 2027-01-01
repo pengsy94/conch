@@ -36,7 +36,13 @@ dist:
 			tar -czf "$(DIST_DIR)/$$name.tar.gz" -C $(DIST_DIR) "$$name" || exit 1; \
 		fi; \
 	done
-	@ls -lh $(DIST_DIR)
+	@cd $(DIST_DIR) && \
+		if command -v sha256sum >/dev/null 2>&1; then \
+			sha256sum conch_$(VERSION)_*.tar.gz conch_$(VERSION)_*.zip > SHA256SUMS; \
+		else \
+			shasum -a 256 conch_$(VERSION)_*.tar.gz conch_$(VERSION)_*.zip > SHA256SUMS; \
+		fi
+	@ls -lh $(DIST_DIR)/conch_$(VERSION)_* $(DIST_DIR)/SHA256SUMS
 
 clean:
 	rm -rf $(DIST_DIR)

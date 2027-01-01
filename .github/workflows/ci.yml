@@ -57,4 +57,5 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/SHA256SUMS
           if-no-files-found: error
