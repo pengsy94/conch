@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,8 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-runewidth"
 
 	sftpx "conch/internal/sftp"
@@ -62,8 +64,31 @@ type queuedJob struct {
 	remotePath string
 	recursive  bool
 	resume     bool
+	ctx        context.Context
+	cancel     context.CancelFunc
 	done       int64
 	total      int64
+}
+
+type filePromptKind int
+
+const (
+	promptNone filePromptKind = iota
+	promptNewDir
+	promptRename
+)
+
+type filePrompt struct {
+	kind       filePromptKind
+	paneIdx    int
+	targetName string
+	input      textinput.Model
+	errMsg     string
+}
+
+type deleteConfirm struct {
+	paneIdx int
+	names   []string
 }
 
 type transferEventKind int
@@ -103,14 +128,17 @@ type FileModel struct {
 	right  *pane
 	active int
 
-	status  string
-	confirm *confirmState
-	queue   []*queuedJob
-	running []*queuedJob
-	waiting bool
-	events  chan transferEvent
-	done    int
-	failed  int
+	status        string
+	confirm       *confirmState
+	prompt        *filePrompt
+	deleteConfirm *deleteConfirm
+	queue         []*queuedJob
+	running       []*queuedJob
+	waiting       bool
+	events        chan transferEvent
+	done          int
+	failed        int
+	canceled      int
 }
 
 // NewFileModel 创建文件管理器模型，加载初始本地/远程目录。
@@ -147,7 +175,7 @@ func RunFiles(srv *store.Server, sc *sftpx.Client) error {
 	if err != nil {
 		return err
 	}
-	program := tea.NewProgram(fm, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	program := tea.NewProgram(fm)
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("文件管理器运行失败: %w", err)
 	}
@@ -235,7 +263,7 @@ func (fm *FileModel) listHeight() int {
 	if h <= 0 {
 		h = 24
 	}
-	h -= 5 // 标题 + 双栏表头 + 队列两行 + 底部状态栏
+	h -= 7 // 标题 + 双栏表头 + 3 行运行进度 + 汇总行 + 底部状态栏
 	if h < 1 {
 		return 1
 	}
@@ -331,6 +359,9 @@ func (fm *FileModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		fm.width = msg.Width
 		fm.height = msg.Height
+		if fm.prompt != nil {
+			fm.prompt.input.SetWidth(promptInputWidth(msg.Width))
+		}
 		for idx := 0; idx < 2; idx++ {
 			fm.ensurePaneVisible(idx, fm.pane(idx))
 		}
@@ -338,26 +369,37 @@ func (fm *FileModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case transferEventMsg:
 		fm.waiting = false
 		return fm.handleTransferEvent(msg.event)
-	case tea.MouseMsg:
-		if fm.confirm == nil {
+	case tea.MouseWheelMsg:
+		if fm.confirm == nil && fm.prompt == nil && fm.deleteConfirm == nil {
 			switch msg.Button {
-			case tea.MouseButtonWheelUp:
+			case tea.MouseWheelUp:
 				fm.movePaneCursor(-3)
-			case tea.MouseButtonWheelDown:
+			case tea.MouseWheelDown:
 				fm.movePaneCursor(3)
 			}
 		}
 		return fm, nil
-	case tea.KeyMsg:
-		if fm.confirm != nil {
+	case tea.KeyPressMsg:
+		switch {
+		case fm.prompt != nil:
+			return fm.updatePrompt(msg)
+		case fm.deleteConfirm != nil:
+			return fm.updateDeleteConfirm(msg)
+		case fm.confirm != nil:
 			return fm.updateConfirm(msg)
+		default:
+			return fm.updateKey(msg)
 		}
-		return fm.updateKey(msg)
+	}
+	if fm.prompt != nil {
+		var cmd tea.Cmd
+		fm.prompt.input, cmd = fm.prompt.input.Update(msg)
+		return fm, cmd
 	}
 	return fm, nil
 }
 
-func (fm *FileModel) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (fm *FileModel) updateConfirm(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "y", "Y", "enter":
 		jobs := fm.confirm.jobs
@@ -379,7 +421,7 @@ func (fm *FileModel) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return fm, nil
 }
 
-func (fm *FileModel) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (fm *FileModel) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "q", "ctrl+c":
@@ -411,7 +453,7 @@ func (fm *FileModel) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		fm.enterCurrent()
 	case "backspace":
 		fm.goParent()
-	case " ":
+	case "space":
 		fm.toggleMark()
 	case "u":
 		return fm, fm.queueTransfer(kindUpload)
@@ -427,8 +469,228 @@ func (fm *FileModel) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return fm, nil
 		}
 		fm.status = "已刷新"
+	case "x":
+		return fm, fm.cancelAllTransfers()
+	case "n":
+		fm.openPrompt(promptNewDir)
+	case "m":
+		fm.openRenamePrompt()
+	case "D", "delete":
+		fm.openDeleteConfirm()
 	}
 	return fm, nil
+}
+
+func promptInputWidth(width int) int {
+	w := width - 24
+	if w < 10 {
+		w = 10
+	}
+	if w > 60 {
+		w = 60
+	}
+	return w
+}
+
+func (fm *FileModel) openPrompt(kind filePromptKind) {
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.SetWidth(promptInputWidth(fm.width))
+	ti.CharLimit = 255
+	fm.prompt = &filePrompt{kind: kind, paneIdx: fm.active, input: ti}
+	_ = fm.prompt.input.Focus()
+	fm.status = ""
+}
+
+func (fm *FileModel) openRenamePrompt() {
+	e, ok := fm.currentEntry()
+	if !ok {
+		fm.status = "没有可重命名的项"
+		return
+	}
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.SetWidth(promptInputWidth(fm.width))
+	ti.SetValue(e.name)
+	ti.CharLimit = 255
+	fm.prompt = &filePrompt{
+		kind:       promptRename,
+		paneIdx:    fm.active,
+		targetName: e.name,
+		input:      ti,
+	}
+	_ = fm.prompt.input.Focus()
+	fm.status = ""
+}
+
+func (fm *FileModel) updatePrompt(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	p := fm.prompt
+	switch msg.String() {
+	case "ctrl+c", "esc":
+		fm.prompt = nil
+		fm.status = "已取消"
+		return fm, nil
+	case "enter":
+		name := strings.TrimSpace(p.input.Value())
+		if name == "" {
+			p.errMsg = "名称不能为空"
+			return fm, nil
+		}
+		if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			p.errMsg = "名称不能包含路径分隔符"
+			return fm, nil
+		}
+		if p.kind == promptRename && name == p.targetName {
+			fm.prompt = nil
+			fm.status = ""
+			return fm, nil
+		}
+		if err := fm.applyPrompt(p, name); err != nil {
+			p.errMsg = err.Error()
+			return fm, nil
+		}
+		fm.prompt = nil
+		return fm, nil
+	}
+	p.errMsg = ""
+	var cmd tea.Cmd
+	p.input, cmd = p.input.Update(msg)
+	return fm, cmd
+}
+
+func (fm *FileModel) applyPrompt(p *filePrompt, name string) error {
+	pane := fm.pane(p.paneIdx)
+	switch p.kind {
+	case promptNewDir:
+		if p.paneIdx == 0 {
+			if err := os.Mkdir(filepath.Join(pane.path, name), 0o755); err != nil {
+				return fmt.Errorf("创建本地目录失败: %w", err)
+			}
+			fm.status = "已创建目录: " + name
+		} else {
+			if err := fm.sc.Mkdir(path.Join(pane.path, name)); err != nil {
+				return err
+			}
+			fm.status = "已创建远程目录: " + name
+		}
+	case promptRename:
+		oldName := p.targetName
+		if p.paneIdx == 0 {
+			oldPath := filepath.Join(pane.path, oldName)
+			newPath := filepath.Join(pane.path, name)
+			if _, err := os.Lstat(newPath); err == nil {
+				return fmt.Errorf("目标 %s 已存在", name)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("检查目标失败: %w", err)
+			}
+			if err := os.Rename(oldPath, newPath); err != nil {
+				return fmt.Errorf("重命名失败: %w", err)
+			}
+		} else {
+			if err := fm.sc.Rename(path.Join(pane.path, oldName), path.Join(pane.path, name)); err != nil {
+				return err
+			}
+		}
+		fm.status = fmt.Sprintf("已重命名: %s -> %s", oldName, name)
+	default:
+		return nil
+	}
+	if err := fm.refreshPane(p.paneIdx); err != nil {
+		return err
+	}
+	fm.focusPaneEntry(p.paneIdx, name)
+	return nil
+}
+
+func (fm *FileModel) focusPaneEntry(paneIdx int, name string) {
+	p := fm.pane(paneIdx)
+	for i, e := range p.entries {
+		if e.name == name {
+			p.cursor = i
+			fm.ensurePaneVisible(paneIdx, p)
+			return
+		}
+	}
+}
+
+func (fm *FileModel) openDeleteConfirm() {
+	p := fm.pane(fm.active)
+	var names []string
+	if len(p.marks) > 0 {
+		for _, e := range p.entries {
+			if p.marks[e.name] {
+				names = append(names, e.name)
+			}
+		}
+	} else if e, ok := fm.currentEntry(); ok {
+		names = append(names, e.name)
+	}
+	if len(names) == 0 {
+		fm.status = "没有可删除的项"
+		return
+	}
+	fm.deleteConfirm = &deleteConfirm{paneIdx: fm.active, names: names}
+	fm.status = ""
+}
+
+func (fm *FileModel) updateDeleteConfirm(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "y", "Y", "enter":
+		dc := fm.deleteConfirm
+		fm.deleteConfirm = nil
+		p := fm.pane(dc.paneIdx)
+		deleted := 0
+		var firstErr error
+		for _, name := range dc.names {
+			if dc.paneIdx == 0 {
+				if err := os.RemoveAll(filepath.Join(p.path, name)); err != nil {
+					firstErr = fmt.Errorf("删除本地 %s 失败: %w", name, err)
+					break
+				}
+			} else {
+				if err := fm.sc.RemoveAll(path.Join(p.path, name)); err != nil {
+					firstErr = err
+					break
+				}
+			}
+			deleted++
+		}
+		p.marks = make(map[string]bool)
+		if err := fm.refreshPane(dc.paneIdx); err != nil {
+			fm.status = err.Error()
+			return fm, nil
+		}
+		if firstErr != nil {
+			fm.status = firstErr.Error()
+		} else {
+			fm.status = fmt.Sprintf("已删除 %d 项", deleted)
+		}
+	case "n", "N", "esc", "ctrl+c":
+		fm.deleteConfirm = nil
+		fm.status = "已取消删除"
+	}
+	return fm, nil
+}
+
+func (fm *FileModel) cancelAllTransfers() tea.Cmd {
+	if !fm.hasActiveTransfers() {
+		fm.status = "没有可取消的传输"
+		return nil
+	}
+	pending := len(fm.queue)
+	fm.queue = nil
+	fm.canceled += pending
+	for _, job := range fm.running {
+		if job.cancel != nil {
+			job.cancel()
+		}
+	}
+	if len(fm.running) > 0 {
+		fm.status = "正在取消传输（已写入的部分文件保留）"
+	} else {
+		fm.status = fmt.Sprintf("已取消 %d 个排队任务", pending)
+	}
+	return nil
 }
 
 func (fm *FileModel) movePaneCursor(delta int) {
@@ -660,6 +922,7 @@ func (fm *FileModel) startJobs() tea.Cmd {
 	for len(fm.running) < maxConcurrentTransfers && len(fm.queue) > 0 {
 		job := fm.queue[0]
 		fm.queue = fm.queue[1:]
+		job.ctx, job.cancel = context.WithCancel(context.Background())
 		fm.running = append(fm.running, job)
 		go runTransferJob(job, fm.sc, fm.events)
 	}
@@ -705,30 +968,34 @@ func runTransferJob(job *queuedJob, sc *sftpx.Client, events chan<- transferEven
 		default:
 		}
 	}
+	ctx := job.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var err error
 	var done int64
 	switch job.kind {
 	case kindUpload:
 		switch {
 		case job.recursive && job.resume:
-			_, done, err = sc.UploadRecursiveResume(job.localPath, job.remotePath, progress)
+			_, done, err = sc.UploadRecursiveResumeContext(ctx, job.localPath, job.remotePath, progress)
 		case job.recursive:
-			_, done, err = sc.UploadRecursive(job.localPath, job.remotePath, progress)
+			_, done, err = sc.UploadRecursiveContext(ctx, job.localPath, job.remotePath, progress)
 		case job.resume:
-			done, err = sc.UploadResume(job.localPath, job.remotePath, progress)
+			done, err = sc.UploadResumeContext(ctx, job.localPath, job.remotePath, progress)
 		default:
-			done, err = sc.Upload(job.localPath, job.remotePath, progress)
+			done, err = sc.UploadContext(ctx, job.localPath, job.remotePath, progress)
 		}
 	case kindDownload:
 		switch {
 		case job.recursive && job.resume:
-			_, done, err = sc.DownloadRecursiveResume(job.remotePath, job.localPath, progress)
+			_, done, err = sc.DownloadRecursiveResumeContext(ctx, job.remotePath, job.localPath, progress)
 		case job.recursive:
-			_, done, err = sc.DownloadRecursive(job.remotePath, job.localPath, progress)
+			_, done, err = sc.DownloadRecursiveContext(ctx, job.remotePath, job.localPath, progress)
 		case job.resume:
-			done, err = sc.DownloadResume(job.remotePath, job.localPath, progress)
+			done, err = sc.DownloadResumeContext(ctx, job.remotePath, job.localPath, progress)
 		default:
-			done, err = sc.Download(job.remotePath, job.localPath, progress)
+			done, err = sc.DownloadContext(ctx, job.remotePath, job.localPath, progress)
 		}
 	}
 	if err != nil {
@@ -750,14 +1017,25 @@ func (fm *FileModel) handleTransferEvent(ev transferEvent) (tea.Model, tea.Cmd) 
 	case eventDone:
 		ev.job.done = ev.done
 		ev.job.total = ev.done
+		if ev.job.cancel != nil {
+			ev.job.cancel()
+		}
 		fm.done++
 		fm.status = "已完成: " + ev.job.display
 		fm.removeRunning(ev.job)
 		fm.refreshAfterTransfer()
 		return fm, fm.startJobs()
 	case eventFailed:
-		fm.failed++
-		fm.status = fmt.Sprintf("传输失败 %s: %v", ev.job.display, ev.err)
+		if ev.job.cancel != nil {
+			ev.job.cancel()
+		}
+		if errors.Is(ev.err, context.Canceled) {
+			fm.canceled++
+			fm.status = "已取消: " + ev.job.display
+		} else {
+			fm.failed++
+			fm.status = fmt.Sprintf("传输失败 %s: %v", ev.job.display, ev.err)
+		}
 		fm.removeRunning(ev.job)
 		fm.refreshAfterTransfer()
 		return fm, fm.startJobs()
@@ -766,9 +1044,15 @@ func (fm *FileModel) handleTransferEvent(ev transferEvent) (tea.Model, tea.Cmd) 
 }
 
 // View 渲染双栏文件管理器或覆盖确认对话框。
-func (fm *FileModel) View() string {
+func (fm *FileModel) View() tea.View {
+	if fm.prompt != nil {
+		return fullscreenView(fm.viewPrompt())
+	}
+	if fm.deleteConfirm != nil {
+		return fullscreenView(fm.viewDeleteConfirm())
+	}
 	if fm.confirm != nil {
-		return fm.viewConfirm()
+		return fullscreenView(fm.viewConfirm())
 	}
 	width := fm.width
 	if width <= 0 {
@@ -792,17 +1076,16 @@ func (fm *FileModel) View() string {
 		lines = append(lines, leftRow+styleMuted.Render(" │ ")+rightRow)
 	}
 
-	queueLine1, queueLine2 := fm.renderQueueLines(width)
-	lines = append(lines, queueLine1, queueLine2)
+	lines = append(lines, fm.renderQueueLines(width)...)
 	footer := fm.status
 	if footer == "" {
-		footer = " Tab 切栏 · ↑↓/jk 移动 · Enter 进入 · Backspace 上级 · Space 标记 · u 上传 · d 下载 · r 刷新 · q 返回"
+		footer = " Tab 切栏 · ↑↓/jk 移动 · Enter 进入 · Backspace 上级 · Space 标记 · u 上传 · d 下载 · n 新建 · m 重命名 · D 删除 · x 取消传输 · r 刷新 · q 返回"
 	}
 	lines = append(lines, styleStatus.Render(padDisplay(footer, width)))
 	if len(lines) > height {
 		lines = lines[:height]
 	}
-	return strings.Join(lines, "\n")
+	return fullscreenView(strings.Join(lines, "\n"))
 }
 
 func filePaneWidths(width int) (int, int) {
@@ -898,10 +1181,22 @@ func leftPadDisplay(s string, width int) string {
 	return t
 }
 
-func (fm *FileModel) renderQueueLines(width int) (string, string) {
-	var line1, line2 string
-	if len(fm.running) > 0 {
-		job := fm.running[0]
+func (fm *FileModel) renderQueueLines(width int) []string {
+	lines := make([]string, 0, maxConcurrentTransfers+1)
+	for i := 0; i < maxConcurrentTransfers; i++ {
+		if i >= len(fm.running) {
+			if i == 0 && len(fm.running) == 0 {
+				text := "队列: 空闲"
+				if len(fm.queue) > 0 {
+					text = fmt.Sprintf("队列: 待开始 %d 项", len(fm.queue))
+				}
+				lines = append(lines, styleQueue.Render(padDisplay(" "+text, width)))
+			} else {
+				lines = append(lines, "")
+			}
+			continue
+		}
+		job := fm.running[i]
 		pct := 0
 		if job.total > 0 {
 			p := float64(job.done) / float64(job.total)
@@ -913,19 +1208,61 @@ func (fm *FileModel) renderQueueLines(width int) (string, string) {
 		const barW = 20
 		filled := pct * barW / 100
 		bar := strings.Repeat("#", filled) + strings.Repeat("-", barW-filled)
-		line1 = fmt.Sprintf("队列: %s %s [%s] %d%% %s / %s",
-			job.kind.String(), job.display, bar, pct, formatSize(job.done), formatSize(job.total))
-		if len(fm.running) > 1 {
-			line1 += fmt.Sprintf("  +%d 运行中", len(fm.running)-1)
-		}
-	} else if len(fm.queue) > 0 {
-		line1 = fmt.Sprintf("队列: 待开始 %d 项", len(fm.queue))
-	} else {
-		line1 = "队列: 空闲"
+		line := fmt.Sprintf("队列 %d: %s %s [%s] %d%% %s / %s",
+			i+1, job.kind.String(), job.display, bar, pct, formatSize(job.done), formatSize(job.total))
+		lines = append(lines, styleQueue.Render(padDisplay(" "+line, width)))
 	}
-	line2 = fmt.Sprintf("运行 %d/%d · 排队 %d · 完成 %d · 失败 %d",
-		len(fm.running), maxConcurrentTransfers, len(fm.queue), fm.done, fm.failed)
-	return styleQueue.Render(padDisplay(" "+line1, width)), styleMuted.Render(padDisplay(" "+line2, width))
+	summary := fmt.Sprintf("运行 %d/%d · 排队 %d · 完成 %d · 失败 %d · 取消 %d",
+		len(fm.running), maxConcurrentTransfers, len(fm.queue), fm.done, fm.failed, fm.canceled)
+	lines = append(lines, styleMuted.Render(padDisplay(" "+summary, width)))
+	return lines
+}
+
+func (fm *FileModel) viewPrompt() string {
+	width := fm.width
+	if width <= 0 {
+		width = 80
+	}
+	height := fm.height
+	if height <= 0 {
+		height = 24
+	}
+	p := fm.prompt
+	title := "新建目录"
+	if p.kind == promptRename {
+		title = "重命名: " + p.targetName
+	}
+	scope := "本地"
+	if p.paneIdx == 1 {
+		scope = "远程"
+	}
+	lines := []string{
+		styleTitle.Render(fitDisplay(fmt.Sprintf("%s（%s）", title, scope), width)),
+		"",
+		styleFocus.Render("> ") + padDisplay("名称", 10) + " " + p.input.View(),
+	}
+	if p.errMsg != "" {
+		lines = append(lines, styleError.Render(fitDisplay("错误: "+p.errMsg, width)))
+	}
+	lines = append(lines, styleMuted.Render(fitDisplay(" Enter 保存 · Esc 取消", width)))
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (fm *FileModel) viewDeleteConfirm() string {
+	var body strings.Builder
+	fmt.Fprintf(&body, "确认删除以下 %d 项吗？\n\n", len(fm.deleteConfirm.names))
+	for i, n := range fm.deleteConfirm.names {
+		if i >= 5 {
+			body.WriteString("...\n")
+			break
+		}
+		fmt.Fprintf(&body, "- %s\n", n)
+	}
+	body.WriteString("\n该操作不可恢复。\n\n[y/Enter] 删除    [n/Esc] 取消")
+	return styleDialog.Render(body.String())
 }
 
 func (fm *FileModel) viewConfirm() string {

@@ -2,11 +2,29 @@ package sftp
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestProgressReaderSize(t *testing.T) {
+	data := bytes.Repeat([]byte{1}, 100)
+	pr := &progressReader{r: bytes.NewReader(data), tracker: newTracker(100, nil), remaining: 100}
+	if pr.Size() != 100 {
+		t.Fatalf("Size() = %d, want 100", pr.Size())
+	}
+	buf := make([]byte, 40)
+	n, err := pr.Read(buf)
+	if err != nil || n != 40 {
+		t.Fatalf("Read: n=%d err=%v", n, err)
+	}
+	if pr.Size() != 60 {
+		t.Fatalf("Read 后 Size() = %d, want 60", pr.Size())
+	}
+}
 
 func TestUploadResumeSingle(t *testing.T) {
 	root, addr := startTestSFTP(t)
@@ -53,7 +71,7 @@ func TestUploadResumeSingle(t *testing.T) {
 		t.Fatal("续传后远端内容与本地不一致")
 	}
 
-	// 大小一致时跳过复制并成功返回
+	// 大小一致且内容一致时跳过复制并成功返回
 	called := false
 	n, err = c.UploadResume(local, "resume.bin", func(done, total int64) {
 		called = true
@@ -62,7 +80,21 @@ func TestUploadResumeSingle(t *testing.T) {
 		}
 	})
 	if err != nil || n != int64(len(payload)) || !called {
-		t.Fatalf("同大小续传应跳过: n=%d err=%v called=%v", n, err, called)
+		t.Fatalf("同大小同内容续传应跳过: n=%d err=%v called=%v", n, err, called)
+	}
+
+	// 大小一致但内容不同：SHA-256 校验失败后应从头覆盖
+	corrupt := append([]byte(nil), payload...)
+	corrupt[0] ^= 0xff
+	if err := os.WriteFile(remoteOnDisk, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UploadResume(local, "resume.bin", nil); err != nil {
+		t.Fatalf("同大小不同内容续传覆盖失败: %v", err)
+	}
+	got, _ = os.ReadFile(remoteOnDisk)
+	if !bytes.Equal(got, payload) {
+		t.Fatal("同大小不同内容应被覆盖修复")
 	}
 }
 
@@ -109,6 +141,20 @@ func TestDownloadResumeSingle(t *testing.T) {
 		t.Fatal("续传后本地内容与远端不一致")
 	}
 
+	// 大小一致但本地内容不同：SHA-256 校验失败后应从头覆盖
+	corrupt := append([]byte(nil), payload...)
+	corrupt[len(corrupt)-1] ^= 0xff
+	if err := os.WriteFile(local, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DownloadResume("remote.bin", local, nil); err != nil {
+		t.Fatalf("同大小不同内容下载覆盖失败: %v", err)
+	}
+	got, _ = os.ReadFile(local)
+	if !bytes.Equal(got, payload) {
+		t.Fatal("同大小不同内容下载应被覆盖修复")
+	}
+
 	// 目标比源大时应截断重传
 	if err := os.WriteFile(local, bytes.Repeat([]byte{1}, len(payload)+100), 0o600); err != nil {
 		t.Fatal(err)
@@ -138,7 +184,7 @@ func TestRecursiveResume(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 远端：part.bin 只有前 50KB；complete.txt 大小一致但内容故意不同（应跳过）
+	// 远端：part.bin 只有前 50KB；complete.txt 大小一致但内容不同（SHA-256 校验后应覆盖）
 	if err := os.MkdirAll(filepath.Join(root, "mirror", "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -160,9 +206,8 @@ func TestRecursiveResume(t *testing.T) {
 	if err != nil || !bytes.Equal(got, full) {
 		t.Fatalf("递归续传 part.bin 内容不符: err=%v", err)
 	}
-	// 同大小文件应跳过，保留远端原内容
-	if b, _ := os.ReadFile(filepath.Join(root, "mirror", "complete.txt")); string(b) != "DIFFRENT" {
-		t.Fatalf("同大小文件应跳过，实际 %q", b)
+	if b, _ := os.ReadFile(filepath.Join(root, "mirror", "complete.txt")); string(b) != "complete" {
+		t.Fatalf("同大小不同内容应被覆盖，实际 %q", b)
 	}
 
 	// 递归下载续传：本地只有部分文件
@@ -184,7 +229,39 @@ func TestRecursiveResume(t *testing.T) {
 	if err != nil || !bytes.Equal(got, full) {
 		t.Fatalf("递归下载续传内容不符: err=%v", err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dst, "complete.txt")); string(b) != "DIFFRENT" {
+	if b, _ := os.ReadFile(filepath.Join(dst, "complete.txt")); string(b) != "complete" {
 		t.Fatalf("递归下载 content 不符: %q", b)
+	}
+}
+
+func TestContextCancel(t *testing.T) {
+	root, addr := startTestSFTP(t)
+	c := dialTestClient(t, addr)
+
+	local := filepath.Join(t.TempDir(), "file.bin")
+	payload := bytes.Repeat([]byte{3}, 64*1024)
+	if err := os.WriteFile(local, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "remote.bin"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.UploadContext(ctx, local, "up.bin", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UploadContext 应返回 context.Canceled，实际 %v", err)
+	}
+	if _, err := c.UploadResumeContext(ctx, local, "up.bin", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UploadResumeContext 应返回 context.Canceled，实际 %v", err)
+	}
+	if _, err := c.DownloadContext(ctx, "remote.bin", filepath.Join(t.TempDir(), "d.bin"), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DownloadContext 应返回 context.Canceled，实际 %v", err)
+	}
+	if _, _, err := c.UploadRecursiveContext(ctx, t.TempDir(), "rdir", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UploadRecursiveContext 应返回 context.Canceled，实际 %v", err)
+	}
+	if _, _, err := c.DownloadRecursiveContext(ctx, "rdir", t.TempDir(), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DownloadRecursiveContext 应返回 context.Canceled，实际 %v", err)
 	}
 }

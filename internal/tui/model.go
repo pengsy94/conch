@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 
 	"conch/internal/crypto"
 	"conch/internal/store"
@@ -150,21 +150,21 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.form.setWidth(msg.Width)
 		}
 		if a.mode == modeRenameGroup {
-			a.renameInput.Width = renameInputWidth(msg.Width)
+			a.renameInput.SetWidth(renameInputWidth(msg.Width))
 		}
 		a.rebuild()
 		return a, nil
-	case tea.MouseMsg:
+	case tea.MouseWheelMsg:
 		if a.mode == modeList {
 			switch msg.Button {
-			case tea.MouseButtonWheelUp:
+			case tea.MouseWheelUp:
 				a.moveCursor(-3)
-			case tea.MouseButtonWheelDown:
+			case tea.MouseWheelDown:
 				a.moveCursor(3)
 			}
 		}
 		return a, nil
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch a.mode {
 		case modeList:
 			return a.updateList(msg)
@@ -204,7 +204,7 @@ func (a *App) moveCursor(delta int) {
 	a.status = ""
 }
 
-func (a *App) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a *App) updateList(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c", "q":
 		return a, tea.Quit
@@ -253,7 +253,7 @@ func (a *App) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.deleteTarget = row.Server
 		a.mode = modeConfirmDelete
 		a.status = ""
-	case " ", "enter":
+	case "space", "enter":
 		row, ok := a.currentRow()
 		if !ok {
 			return a, nil
@@ -484,7 +484,7 @@ func (a *App) openRenameGroup(name string) {
 	a.renameTarget = name
 	ti := textinput.New()
 	ti.Prompt = ""
-	ti.Width = renameInputWidth(a.width)
+	ti.SetWidth(renameInputWidth(a.width))
 	ti.SetValue(name)
 	ti.CharLimit = store.MaxGroupLen
 	a.renameInput = ti
@@ -494,17 +494,17 @@ func (a *App) openRenameGroup(name string) {
 	a.status = ""
 }
 
-func (a *App) updateRenameGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyCtrlC:
+func (a *App) updateRenameGroup(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
 		return a, tea.Quit
-	case tea.KeyEsc:
+	case "esc":
 		a.mode = modeList
 		a.renameTarget = ""
 		a.renameErr = ""
 		a.status = "已取消"
 		return a, nil
-	case tea.KeyEnter:
+	case "enter":
 		newName := strings.TrimSpace(a.renameInput.Value())
 		if newName == "" {
 			a.renameErr = "分组名不能为空"
@@ -567,30 +567,36 @@ func (a *App) updateRenameGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, cmd
 }
 
-func (a *App) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyCtrlC:
+func (a *App) updateSearch(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
 		return a, tea.Quit
-	case tea.KeyEnter:
+	case "enter":
 		a.mode = modeList
 		a.status = ""
-	case tea.KeyEsc:
+	case "esc":
 		a.filter = ""
 		a.mode = modeList
 		a.status = ""
 		a.rebuild()
-	case tea.KeyBackspace:
+	case "backspace":
 		if a.filter != "" {
 			runes := []rune(a.filter)
 			a.filter = string(runes[:len(runes)-1])
 			a.rebuild()
 		}
-	case tea.KeySpace:
-		a.filter += " "
-		a.rebuild()
-	case tea.KeyRunes:
-		a.filter += string(msg.Runes)
-		a.rebuild()
+	default:
+		if msg.Mod != 0 {
+			return a, nil
+		}
+		switch {
+		case msg.Code == tea.KeySpace:
+			a.filter += " "
+			a.rebuild()
+		case msg.Text != "":
+			a.filter += msg.Text
+			a.rebuild()
+		}
 	}
 	return a, nil
 }
@@ -620,9 +626,8 @@ func (a *App) openForm(existing *store.Server) {
 	a.status = ""
 }
 
-func (a *App) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyCtrlC:
+func (a *App) updateForm(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "ctrl+c" {
 		return a, tea.Quit
 	}
 	submitted, cancelled, cmd := a.form.Update(msg)
@@ -706,7 +711,7 @@ func (a *App) saveForm() error {
 	return nil
 }
 
-func (a *App) updateDeleteConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a *App) updateDeleteConfirm(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return a, tea.Quit
@@ -745,7 +750,7 @@ func Run(db *store.DB) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	program := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	program := tea.NewProgram(app)
 	final, err := program.Run()
 	if err != nil {
 		return Result{}, fmt.Errorf("TUI 运行失败: %w", err)

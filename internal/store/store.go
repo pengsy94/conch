@@ -240,6 +240,38 @@ func fromNullString(ns sql.NullString) string {
 	return ""
 }
 
+// canonicalGroup 将分组名归并到已有分组（大小写不敏感）；不存在则保留原名。
+func canonicalGroup(tx *sql.Tx, group string) (string, error) {
+	if group == "" {
+		return "", nil
+	}
+	rows, err := tx.Query(`SELECT DISTINCT group_name FROM servers WHERE group_name != ''`)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	foldMatch := ""
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return "", err
+		}
+		if name == group {
+			return group, nil
+		}
+		if foldMatch == "" && strings.EqualFold(name, group) {
+			foldMatch = name
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if foldMatch != "" {
+		return foldMatch, nil
+	}
+	return group, nil
+}
+
 func nextGroupOrder(tx *sql.Tx, group string) (int, error) {
 	if group == "" {
 		return 0, nil
@@ -283,6 +315,11 @@ func (d *DB) CreateServer(s *Server) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	canonical, err := canonicalGroup(tx, s.GroupName)
+	if err != nil {
+		return fmt.Errorf("规范化分组名失败: %w", err)
+	}
+	s.GroupName = canonical
 	groupOrder, err := nextGroupOrder(tx, s.GroupName)
 	if err != nil {
 		return fmt.Errorf("计算分组顺序失败: %w", err)
@@ -389,6 +426,11 @@ func (d *DB) UpdateServer(s *Server) error {
 	if err != nil {
 		return fmt.Errorf("读取服务器记录失败: %w", err)
 	}
+	canonical, err := canonicalGroup(tx, s.GroupName)
+	if err != nil {
+		return fmt.Errorf("规范化分组名失败: %w", err)
+	}
+	s.GroupName = canonical
 	if s.GroupName != oldGroup {
 		groupOrder, err = nextGroupOrder(tx, s.GroupName)
 		if err != nil {

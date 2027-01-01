@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,9 @@ func TestOpenCreatesFileWith0600(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return // Windows 不使用 POSIX 权限位语义
 	}
 	if got := info.Mode().Perm(); got != 0o600 {
 		t.Fatalf("数据库权限 = %o, want 600", got)
@@ -489,6 +493,40 @@ func TestServerValidationLengths(t *testing.T) {
 	ok.Note = strings.Repeat("x", MaxNoteLen)
 	if err := db.CreateServer(ok); err != nil {
 		t.Fatalf("边界长度应允许: %v", err)
+	}
+}
+
+func TestGroupCaseNormalization(t *testing.T) {
+	db := openTestDB(t)
+	a := &Server{Name: "a", GroupName: "Prod", Host: "h", Port: 22, Username: "u"}
+	if err := db.CreateServer(a); err != nil {
+		t.Fatal(err)
+	}
+	b := &Server{Name: "b", GroupName: "prod", Host: "h", Port: 22, Username: "u"}
+	if err := db.CreateServer(b); err != nil {
+		t.Fatal(err)
+	}
+	if b.GroupName != "Prod" {
+		t.Fatalf("新服务器组名应归并到已有分组 Prod，实际 %q", b.GroupName)
+	}
+	c := &Server{Name: "c", GroupName: "dev", Host: "h", Port: 22, Username: "u"}
+	if err := db.CreateServer(c); err != nil {
+		t.Fatal(err)
+	}
+	// 编辑换组到大小写不同已有分组名，同样归并
+	c.GroupName = "PROD"
+	if err := db.UpdateServer(c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetServerByName("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GroupName != "Prod" {
+		t.Fatalf("更新组名应归并到 Prod，实际 %q", got.GroupName)
+	}
+	if order := listOrder(t, db); !equal(order, []string{"Prod/a", "Prod/b", "Prod/c"}) {
+		t.Fatalf("归并后顺序不符: %v", order)
 	}
 }
 

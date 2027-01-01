@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 
 func startTestSFTP(t *testing.T) (root, addr string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("进程内 SFTP 集成测试依赖 POSIX 路径/符号链接语义，Windows 上跳过")
+	}
 	root = t.TempDir()
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)

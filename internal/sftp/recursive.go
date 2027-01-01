@@ -1,6 +1,7 @@
 package sftp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -205,15 +206,28 @@ func (c *Client) DownloadConflicts(remoteRoot, localRoot string) ([]string, erro
 // UploadRecursive 将本地目录内容镜像上传到远程目录，保留目录结构与空目录，不跟随符号链接。
 // progress 收到整棵目录树累计的 (done, total) 字节数。
 func (c *Client) UploadRecursive(localRoot, remoteRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
-	return c.uploadRecursive(localRoot, remoteRoot, false, progress)
+	return c.uploadRecursive(context.Background(), localRoot, remoteRoot, false, progress)
 }
 
-// UploadRecursiveResume 递归上传并支持逐文件断点续传（远程同大小文件跳过，较小文件续传）。
+// UploadRecursiveContext 与 UploadRecursive 相同，但支持通过 ctx 取消传输。
+func (c *Client) UploadRecursiveContext(ctx context.Context, localRoot, remoteRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	return c.uploadRecursive(ctx, localRoot, remoteRoot, false, progress)
+}
+
+// UploadRecursiveResume 递归上传并支持逐文件断点续传（远程同大小文件校验 SHA-256 一致才跳过，较小文件续传）。
 func (c *Client) UploadRecursiveResume(localRoot, remoteRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
-	return c.uploadRecursive(localRoot, remoteRoot, true, progress)
+	return c.uploadRecursive(context.Background(), localRoot, remoteRoot, true, progress)
 }
 
-func (c *Client) uploadRecursive(localRoot, remoteRoot string, resume bool, progress ProgressFunc) (files int, totalBytes int64, err error) {
+// UploadRecursiveResumeContext 与 UploadRecursiveResume 相同，但支持通过 ctx 取消传输。
+func (c *Client) UploadRecursiveResumeContext(ctx context.Context, localRoot, remoteRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	return c.uploadRecursive(ctx, localRoot, remoteRoot, true, progress)
+}
+
+func (c *Client) uploadRecursive(ctx context.Context, localRoot, remoteRoot string, resume bool, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
 	entries, err := c.PlanUpload(localRoot)
 	if err != nil {
 		return 0, 0, err
@@ -240,6 +254,9 @@ func (c *Client) uploadRecursive(localRoot, remoteRoot string, resume bool, prog
 	tracker := newTracker(grandTotal, progress)
 
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return files, tracker.copied.Load(), err
+		}
 		target := path.Join(absRoot, e.Rel)
 		if e.IsDir {
 			if err := c.sc.MkdirAll(target); err != nil {
@@ -267,9 +284,19 @@ func (c *Client) uploadRecursive(localRoot, remoteRoot string, resume bool, prog
 				if info.Mode().IsRegular() {
 					switch {
 					case info.Size() == e.Size:
-						tracker.copied.Add(e.Size)
-						files++
-						continue
+						if err := ctx.Err(); err != nil {
+							return files, tracker.copied.Load(), err
+						}
+						equal, err := c.filesContentEqual(localPath, target)
+						if err != nil {
+							return files, tracker.copied.Load(), err
+						}
+						if equal {
+							tracker.copied.Add(e.Size)
+							files++
+							continue
+						}
+						// 大小相同但内容不同：从头覆盖
 					case info.Size() > 0 && info.Size() < e.Size:
 						offset = info.Size()
 						openFlags = os.O_WRONLY | os.O_CREATE
@@ -301,7 +328,11 @@ func (c *Client) uploadRecursive(localRoot, remoteRoot string, resume bool, prog
 			}
 		}
 		tracker.copied.Add(offset)
-		_, copyErr := dst.ReadFrom(&progressReader{r: src, tracker: tracker})
+		remaining := e.Size - offset
+		if remaining < 0 {
+			remaining = 0
+		}
+		_, copyErr := dst.ReadFrom(&progressReader{ctx: ctx, r: src, tracker: tracker, remaining: remaining})
 		closeRemoteErr := dst.Close()
 		_ = src.Close()
 		if copyErr != nil {
@@ -321,15 +352,28 @@ func (c *Client) uploadRecursive(localRoot, remoteRoot string, resume bool, prog
 // DownloadRecursive 将远程目录内容镜像下载到本地目录，保留目录结构与空目录，不跟随符号链接。
 // progress 收到整棵目录树累计的 (done, total) 字节数。
 func (c *Client) DownloadRecursive(remoteRoot, localRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
-	return c.downloadRecursive(remoteRoot, localRoot, false, progress)
+	return c.downloadRecursive(context.Background(), remoteRoot, localRoot, false, progress)
 }
 
-// DownloadRecursiveResume 递归下载并支持逐文件断点续传（本地同大小文件跳过，较小文件续传）。
+// DownloadRecursiveContext 与 DownloadRecursive 相同，但支持通过 ctx 取消传输。
+func (c *Client) DownloadRecursiveContext(ctx context.Context, remoteRoot, localRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	return c.downloadRecursive(ctx, remoteRoot, localRoot, false, progress)
+}
+
+// DownloadRecursiveResume 递归下载并支持逐文件断点续传（本地同大小文件校验 SHA-256 一致才跳过，较小文件续传）。
 func (c *Client) DownloadRecursiveResume(remoteRoot, localRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
-	return c.downloadRecursive(remoteRoot, localRoot, true, progress)
+	return c.downloadRecursive(context.Background(), remoteRoot, localRoot, true, progress)
 }
 
-func (c *Client) downloadRecursive(remoteRoot, localRoot string, resume bool, progress ProgressFunc) (files int, totalBytes int64, err error) {
+// DownloadRecursiveResumeContext 与 DownloadRecursiveResume 相同，但支持通过 ctx 取消传输。
+func (c *Client) DownloadRecursiveResumeContext(ctx context.Context, remoteRoot, localRoot string, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	return c.downloadRecursive(ctx, remoteRoot, localRoot, true, progress)
+}
+
+func (c *Client) downloadRecursive(ctx context.Context, remoteRoot, localRoot string, resume bool, progress ProgressFunc) (files int, totalBytes int64, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
 	entries, err := c.PlanDownload(remoteRoot)
 	if err != nil {
 		return 0, 0, err
@@ -358,6 +402,9 @@ func (c *Client) downloadRecursive(remoteRoot, localRoot string, resume bool, pr
 	tracker := newTracker(grandTotal, progress)
 
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return files, tracker.copied.Load(), err
+		}
 		localPath := filepath.Join(localRoot, filepath.FromSlash(e.Rel))
 		if e.IsDir {
 			if err := os.MkdirAll(localPath, 0o755); err != nil {
@@ -382,9 +429,19 @@ func (c *Client) downloadRecursive(remoteRoot, localRoot string, resume bool, pr
 				if info.Mode().IsRegular() {
 					switch {
 					case info.Size() == e.Size:
-						tracker.copied.Add(e.Size)
-						files++
-						continue
+						if err := ctx.Err(); err != nil {
+							return files, tracker.copied.Load(), err
+						}
+						equal, err := c.filesContentEqual(localPath, remotePath)
+						if err != nil {
+							return files, tracker.copied.Load(), err
+						}
+						if equal {
+							tracker.copied.Add(e.Size)
+							files++
+							continue
+						}
+						// 大小相同但内容不同：从头覆盖
 					case info.Size() > 0 && info.Size() < e.Size:
 						offset = info.Size()
 						openFlags = os.O_WRONLY | os.O_CREATE
@@ -418,7 +475,7 @@ func (c *Client) downloadRecursive(remoteRoot, localRoot string, resume bool, pr
 			}
 		}
 		tracker.copied.Add(offset)
-		_, copyErr := src.WriteTo(&progressWriter{w: dst, tracker: tracker})
+		_, copyErr := src.WriteTo(&progressWriter{ctx: ctx, w: dst, tracker: tracker})
 		closeLocalErr := dst.Close()
 		_ = src.Close()
 		if copyErr != nil {

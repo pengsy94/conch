@@ -2,6 +2,9 @@
 package sftp
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +49,51 @@ func (c *Client) Getwd() (string, error) {
 // ReadDir 读取远程目录条目。
 func (c *Client) ReadDir(absPath string) ([]os.FileInfo, error) {
 	return c.sc.ReadDir(absPath)
+}
+
+// Mkdir 创建单个远程目录（父目录须存在，已存在则报错）。
+func (c *Client) Mkdir(remotePath string) error {
+	abs, err := c.ResolveRemotePath(remotePath)
+	if err != nil {
+		return err
+	}
+	if err := c.sc.Mkdir(abs); err != nil {
+		return fmt.Errorf("创建远程目录 %s 失败: %w", abs, err)
+	}
+	return nil
+}
+
+// Rename 重命名远程路径；目标已存在时报错。
+func (c *Client) Rename(oldPath, newPath string) error {
+	absOld, err := c.ResolveRemotePath(oldPath)
+	if err != nil {
+		return err
+	}
+	absNew, err := c.ResolveRemotePath(newPath)
+	if err != nil {
+		return err
+	}
+	if _, exists, err := c.statAbs(absNew); err != nil {
+		return err
+	} else if exists {
+		return fmt.Errorf("远程目标 %s 已存在", absNew)
+	}
+	if err := c.sc.Rename(absOld, absNew); err != nil {
+		return fmt.Errorf("重命名远程路径 %s -> %s 失败: %w", absOld, absNew, err)
+	}
+	return nil
+}
+
+// RemoveAll 递归删除远程文件或目录。
+func (c *Client) RemoveAll(remotePath string) error {
+	abs, err := c.ResolveRemotePath(remotePath)
+	if err != nil {
+		return err
+	}
+	if err := c.sc.RemoveAll(abs); err != nil {
+		return fmt.Errorf("删除远程路径 %s 失败: %w", abs, err)
+	}
+	return nil
 }
 
 // ResolveRemotePath 将远程路径解析为绝对 POSIX 路径：
@@ -100,16 +148,29 @@ func (c *Client) EnsureRemoteDir(remotePath string) error {
 // Upload 上传单个本地文件到远程路径（使用 ReadFrom 流式写入，不整文件读入内存）。
 // 远程父目录不存在时自动创建；目标已存在时覆盖。
 func (c *Client) Upload(localPath, remotePath string, progress ProgressFunc) (int64, error) {
-	return c.uploadSingle(localPath, remotePath, false, progress)
+	return c.uploadSingle(context.Background(), localPath, remotePath, false, progress)
+}
+
+// UploadContext 与 Upload 相同，但支持通过 ctx 取消传输。
+func (c *Client) UploadContext(ctx context.Context, localPath, remotePath string, progress ProgressFunc) (int64, error) {
+	return c.uploadSingle(ctx, localPath, remotePath, false, progress)
 }
 
 // UploadResume 上传单个文件并支持断点续传：
-// 若远程目标已存在且小于本地文件则从远程现有字节处续传；大小一致则跳过；否则从头覆盖。
+// 若远程目标已存在且小于本地文件则从远程现有字节处续传；大小一致时校验 SHA-256，一致则跳过、不一致从头覆盖。
 func (c *Client) UploadResume(localPath, remotePath string, progress ProgressFunc) (int64, error) {
-	return c.uploadSingle(localPath, remotePath, true, progress)
+	return c.uploadSingle(context.Background(), localPath, remotePath, true, progress)
 }
 
-func (c *Client) uploadSingle(localPath, remotePath string, resume bool, progress ProgressFunc) (int64, error) {
+// UploadResumeContext 与 UploadResume 相同，但支持通过 ctx 取消传输。
+func (c *Client) UploadResumeContext(ctx context.Context, localPath, remotePath string, progress ProgressFunc) (int64, error) {
+	return c.uploadSingle(ctx, localPath, remotePath, true, progress)
+}
+
+func (c *Client) uploadSingle(ctx context.Context, localPath, remotePath string, resume bool, progress ProgressFunc) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	localInfo, err := os.Stat(localPath)
 	if err != nil {
 		return 0, fmt.Errorf("读取本地文件 %s 失败: %w", localPath, err)
@@ -142,10 +203,20 @@ func (c *Client) uploadSingle(localPath, remotePath string, resume bool, progres
 			if info.Mode().IsRegular() {
 				switch {
 				case info.Size() == localInfo.Size():
-					if progress != nil {
-						progress(localInfo.Size(), localInfo.Size())
+					if err := ctx.Err(); err != nil {
+						return 0, err
 					}
-					return localInfo.Size(), nil
+					equal, err := c.filesContentEqual(localPath, absRemote)
+					if err != nil {
+						return 0, err
+					}
+					if equal {
+						if progress != nil {
+							progress(localInfo.Size(), localInfo.Size())
+						}
+						return localInfo.Size(), nil
+					}
+					// 大小相同但内容不同：从头覆盖
 				case info.Size() > 0 && info.Size() < localInfo.Size():
 					offset = info.Size()
 					openFlags = os.O_WRONLY | os.O_CREATE
@@ -178,7 +249,11 @@ func (c *Client) uploadSingle(localPath, remotePath string, resume bool, progres
 
 	tracker := newTracker(localInfo.Size(), progress)
 	tracker.copied.Store(offset)
-	n, err := dst.ReadFrom(&progressReader{r: src, tracker: tracker})
+	remaining := localInfo.Size() - offset
+	if remaining < 0 {
+		remaining = 0
+	}
+	n, err := dst.ReadFrom(&progressReader{ctx: ctx, r: src, tracker: tracker, remaining: remaining})
 	if err != nil {
 		return offset + n, fmt.Errorf("上传 %s -> %s 失败: %w", localPath, absRemote, err)
 	}
@@ -193,16 +268,29 @@ func (c *Client) uploadSingle(localPath, remotePath string, resume bool, progres
 // Download 下载远程单个文件到本地路径（使用 WriteTo 流式读取，不整文件读入内存）。
 // 本地父目录不存在时自动创建；目标已存在时覆盖。
 func (c *Client) Download(remotePath, localPath string, progress ProgressFunc) (int64, error) {
-	return c.downloadSingle(remotePath, localPath, false, progress)
+	return c.downloadSingle(context.Background(), remotePath, localPath, false, progress)
+}
+
+// DownloadContext 与 Download 相同，但支持通过 ctx 取消传输。
+func (c *Client) DownloadContext(ctx context.Context, remotePath, localPath string, progress ProgressFunc) (int64, error) {
+	return c.downloadSingle(ctx, remotePath, localPath, false, progress)
 }
 
 // DownloadResume 下载单个文件并支持断点续传：
-// 若本地目标已存在且小于远程文件则从本地现有字节处续传；大小一致则跳过；否则从头覆盖。
+// 若本地目标已存在且小于远程文件则从本地现有字节处续传；大小一致时校验 SHA-256，一致则跳过、不一致从头覆盖。
 func (c *Client) DownloadResume(remotePath, localPath string, progress ProgressFunc) (int64, error) {
-	return c.downloadSingle(remotePath, localPath, true, progress)
+	return c.downloadSingle(context.Background(), remotePath, localPath, true, progress)
 }
 
-func (c *Client) downloadSingle(remotePath, localPath string, resume bool, progress ProgressFunc) (int64, error) {
+// DownloadResumeContext 与 DownloadResume 相同，但支持通过 ctx 取消传输。
+func (c *Client) DownloadResumeContext(ctx context.Context, remotePath, localPath string, progress ProgressFunc) (int64, error) {
+	return c.downloadSingle(ctx, remotePath, localPath, true, progress)
+}
+
+func (c *Client) downloadSingle(ctx context.Context, remotePath, localPath string, resume bool, progress ProgressFunc) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	absRemote, err := c.ResolveRemotePath(remotePath)
 	if err != nil {
 		return 0, err
@@ -226,10 +314,20 @@ func (c *Client) downloadSingle(remotePath, localPath string, resume bool, progr
 			if info.Mode().IsRegular() {
 				switch {
 				case info.Size() == remoteInfo.Size():
-					if progress != nil {
-						progress(remoteInfo.Size(), remoteInfo.Size())
+					if err := ctx.Err(); err != nil {
+						return 0, err
 					}
-					return remoteInfo.Size(), nil
+					equal, err := c.filesContentEqual(localPath, absRemote)
+					if err != nil {
+						return 0, err
+					}
+					if equal {
+						if progress != nil {
+							progress(remoteInfo.Size(), remoteInfo.Size())
+						}
+						return remoteInfo.Size(), nil
+					}
+					// 大小相同但内容不同：从头覆盖
 				case info.Size() > 0 && info.Size() < remoteInfo.Size():
 					offset = info.Size()
 					openFlags = os.O_WRONLY | os.O_CREATE
@@ -269,7 +367,7 @@ func (c *Client) downloadSingle(remotePath, localPath string, resume bool, progr
 
 	tracker := newTracker(remoteInfo.Size(), progress)
 	tracker.copied.Store(offset)
-	n, err := src.WriteTo(&progressWriter{w: dst, tracker: tracker})
+	n, err := src.WriteTo(&progressWriter{ctx: ctx, w: dst, tracker: tracker})
 	if err != nil {
 		return offset + n, fmt.Errorf("下载 %s -> %s 失败: %w", absRemote, localPath, err)
 	}
@@ -324,23 +422,88 @@ func (t *tracker) finish(done int64) {
 	t.cb(done, t.total)
 }
 
+func hashLocalFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("打开本地文件 %s 校验失败: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, fmt.Errorf("计算本地文件 %s SHA-256 失败: %w", path, err)
+	}
+	return h.Sum(nil), nil
+}
+
+func (c *Client) hashRemoteFile(absPath string) ([]byte, error) {
+	f, err := c.sc.Open(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("打开远程文件 %s 校验失败: %w", absPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := f.WriteTo(h); err != nil {
+		return nil, fmt.Errorf("计算远程文件 %s SHA-256 失败: %w", absPath, err)
+	}
+	return h.Sum(nil), nil
+}
+
+// filesContentEqual 比较本地文件与远程文件内容（SHA-256），返回是否一致。
+func (c *Client) filesContentEqual(localPath, absRemote string) (bool, error) {
+	localHash, err := hashLocalFile(localPath)
+	if err != nil {
+		return false, err
+	}
+	remoteHash, err := c.hashRemoteFile(absRemote)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(localHash, remoteHash), nil
+}
+
 type progressReader struct {
-	r       io.Reader
-	tracker *tracker
+	ctx       context.Context
+	r         io.Reader
+	tracker   *tracker
+	remaining int64
+}
+
+// Size 返回本次待传的剩余字节数；满足 pkg/sftp ReadFrom 的并发写探测接口。
+func (p *progressReader) Size() int64 {
+	return p.remaining
 }
 
 func (p *progressReader) Read(b []byte) (int, error) {
+	if p.ctx != nil {
+		if err := p.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	n, err := p.r.Read(b)
 	p.tracker.add(n)
+	if p.remaining > 0 {
+		p.remaining -= int64(n)
+		if p.remaining < 0 {
+			p.remaining = 0
+		}
+	}
 	return n, err
 }
 
+var _ interface{ Size() int64 } = (*progressReader)(nil)
+
 type progressWriter struct {
+	ctx     context.Context
 	w       io.Writer
 	tracker *tracker
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
+	if p.ctx != nil {
+		if err := p.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	n, err := p.w.Write(b)
 	p.tracker.add(n)
 	return n, err

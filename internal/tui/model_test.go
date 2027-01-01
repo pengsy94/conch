@@ -6,13 +6,20 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"conch/internal/store"
 )
 
-func runeKey(s string) tea.KeyMsg {
-	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+func runeKey(s string) tea.KeyPressMsg {
+	if s == " " {
+		return tea.KeyPressMsg{Code: tea.KeySpace}
+	}
+	r := []rune(s)
+	if len(r) == 1 {
+		return tea.KeyPressMsg{Code: r[0], Text: s}
+	}
+	return tea.KeyPressMsg{Text: s}
 }
 
 func newTestApp(t *testing.T) (*App, *store.DB) {
@@ -60,7 +67,7 @@ func TestDefaultGroupCollapse(t *testing.T) {
 	}
 
 	// 用户展开后，reload 应保留展开状态
-	keyPress(app, tea.KeyMsg{Type: tea.KeySpace})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeySpace})
 	if app.collapsed["prod"] || len(app.rows) != 4 {
 		t.Fatalf("按空格应展开分组: collapsed=%v rows=%d", app.collapsed["prod"], len(app.rows))
 	}
@@ -95,7 +102,7 @@ func TestCollapseMovesCursorToGroupRow(t *testing.T) {
 	if !app.collapsed["prod"] || len(app.rows) != 1 {
 		t.Fatalf("命名分组应默认折叠: collapsed=%v rows=%d", app.collapsed["prod"], len(app.rows))
 	}
-	keyPress(app, tea.KeyMsg{Type: tea.KeyRight}) // 展开
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyRight}) // 展开
 	if app.collapsed["prod"] {
 		t.Fatal("组应被展开")
 	}
@@ -107,7 +114,7 @@ func TestCollapseMovesCursorToGroupRow(t *testing.T) {
 	if row, _ := app.currentRow(); row.Kind != RowKindServer {
 		t.Fatalf("应位于服务器行，实际: %+v", row)
 	}
-	keyPress(app, tea.KeyMsg{Type: tea.KeyLeft}) // 折叠所在组
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyLeft}) // 折叠所在组
 	if !app.collapsed["prod"] {
 		t.Fatal("组应被折叠")
 	}
@@ -159,17 +166,17 @@ func TestSearchInputAndFilter(t *testing.T) {
 		t.Fatalf("输入态下 q 应进入查询: filter=%q mode=%v", app.filter, app.mode)
 	}
 	// Backspace 删除一个字符
-	keyPress(app, tea.KeyMsg{Type: tea.KeyBackspace})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyBackspace})
 	if app.filter != "web" {
 		t.Fatalf("Backspace 后 filter=%q", app.filter)
 	}
 	// Enter 退出输入态并保留过滤
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if app.mode != modeList || app.filter != "web" {
 		t.Fatalf("Enter 后 mode=%v filter=%q", app.mode, app.filter)
 	}
 	// 非输入态 Esc 清空过滤
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEsc})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if app.filter != "" || len(app.rows) != 5 { // 2 组行 + 3 服务器行
 		t.Fatalf("Esc 后 filter=%q rows=%d", app.filter, len(app.rows))
 	}
@@ -179,7 +186,7 @@ func TestSearchInputAndFilter(t *testing.T) {
 	keyPress(app, runeKey("l"))
 	keyPress(app, runeKey("a"))
 	keyPress(app, runeKey("b"))
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEsc})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if app.mode != modeList || app.filter != "" {
 		t.Fatalf("输入态 Esc 后 mode=%v filter=%q", app.mode, app.filter)
 	}
@@ -199,7 +206,7 @@ func TestFilterForcesExpandedAndCollapseIgnored(t *testing.T) {
 	if len(app.rows) != 2 || app.rows[0].Group.Collapsed {
 		t.Fatalf("过滤时应强制展开: %+v", app.rows)
 	}
-	keyPress(app, tea.KeyMsg{Type: tea.KeySpace})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeySpace})
 	if !app.collapsed["prod"] {
 		t.Fatal("过滤状态下折叠操作不应修改 collapsed")
 	}
@@ -222,7 +229,7 @@ func TestDeleteConfirmation(t *testing.T) {
 	}
 	app.collapsed["prod"] = false
 	app.rebuild()
-	keyPress(app, tea.KeyMsg{Type: tea.KeyDown}) // 服务器行
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyDown}) // 服务器行
 	keyPress(app, runeKey("d"))
 	if app.mode != modeConfirmDelete || app.deleteTarget == nil {
 		t.Fatal("按 d 应进入删除确认")
@@ -464,7 +471,7 @@ func TestCollapsedPersistence(t *testing.T) {
 	}
 	// 默认：alpha/beta 折叠，未分组展开
 	app.cursor = 0
-	keyPress(app, tea.KeyMsg{Type: tea.KeySpace}) // 展开 alpha
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeySpace}) // 展开 alpha
 	if app.collapsed["alpha"] {
 		t.Fatal("按空格应展开 alpha")
 	}
@@ -486,7 +493,7 @@ func TestCollapsedPersistence(t *testing.T) {
 
 	// 再折叠 alpha 并持久化
 	app2.cursor = 0
-	keyPress(app2, tea.KeyMsg{Type: tea.KeySpace})
+	keyPress(app2, tea.KeyPressMsg{Code: tea.KeySpace})
 	app3, err := New(db)
 	if err != nil {
 		t.Fatal(err)
@@ -505,7 +512,7 @@ func TestUngroupedCollapsePersistsReload(t *testing.T) {
 	}
 	// rows: [alpha group] [未分组 group] [u1]
 	app.cursor = 1
-	keyPress(app, tea.KeyMsg{Type: tea.KeySpace})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeySpace})
 	if !app.collapsed[""] {
 		t.Fatal("未分组应被折叠")
 	}
@@ -538,13 +545,13 @@ func TestRenameGroupKeepsExpandedStateAndCaseMerge(t *testing.T) {
 	}
 	// 展开 alpha 后重命名，展开状态应跟随到新分组名
 	app.cursor = 0
-	keyPress(app, tea.KeyMsg{Type: tea.KeySpace})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeySpace})
 	if app.collapsed["alpha"] {
 		t.Fatal("alpha 应已展开")
 	}
 	keyPress(app, runeKey("e"))
 	app.renameInput.SetValue("gamma")
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if app.mode != modeList {
 		t.Fatalf("重命名失败: mode=%v err=%q", app.mode, app.renameErr)
 	}
@@ -565,7 +572,7 @@ func TestRenameGroupKeepsExpandedStateAndCaseMerge(t *testing.T) {
 	}
 	keyPress(app, runeKey("e"))
 	app.renameInput.SetValue("BETA")
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if app.mode != modeList {
 		t.Fatalf("合并重命名失败: mode=%v err=%q", app.mode, app.renameErr)
 	}
@@ -609,7 +616,7 @@ func TestFormAndRenameNoSilentTruncation(t *testing.T) {
 		t.Fatalf("重命名输入框截断了已有分组名: len=%d want=%d", len(got), len(longGroup))
 	}
 	// 不改内容直接 Enter 应是 no-op，而不是把分组改成截断前缀
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if app.mode != modeList || app.status != "" {
 		t.Fatalf("超长原名直接回车应关闭不重命名: mode=%v status=%q err=%q", app.mode, app.status, app.renameErr)
 	}
@@ -631,7 +638,7 @@ func TestRenameGroupInTUI(t *testing.T) {
 		t.Fatalf("应在重命名分组: mode=%v target=%q", app.mode, app.renameTarget)
 	}
 	app.renameInput.SetValue("gamma")
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if app.mode != modeList {
 		t.Fatalf("保存后应回列表: mode=%v err=%q", app.mode, app.renameErr)
 	}
@@ -650,7 +657,7 @@ func TestRenameGroupInTUI(t *testing.T) {
 	// Esc 取消
 	keyPress(app, runeKey("e"))
 	app.renameInput.SetValue("should-not-apply")
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEsc})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if app.mode != modeList || app.status != "已取消" {
 		t.Fatalf("Esc 应取消重命名: mode=%v status=%q", app.mode, app.status)
 	}
@@ -662,11 +669,11 @@ func TestRenameGroupInTUI(t *testing.T) {
 	// 空名称校验
 	keyPress(app, runeKey("e"))
 	app.renameInput.SetValue("   ")
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEnter})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if app.mode != modeRenameGroup || !strings.Contains(app.renameErr, "不能为空") {
 		t.Fatalf("空名称应校验失败: mode=%v err=%q", app.mode, app.renameErr)
 	}
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEsc})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEsc})
 
 	// 未分组不可重命名
 	ungroupedIdx := -1
@@ -702,18 +709,18 @@ func TestMouseWheelMovesCursor(t *testing.T) {
 	if err := app.reload(); err != nil {
 		t.Fatal(err)
 	}
-	keyPress(app, tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	keyPress(app, tea.MouseWheelMsg{Button: tea.MouseWheelDown})
 	if app.cursor != 3 {
 		t.Fatalf("滚轮向下后 cursor=%d, want 3", app.cursor)
 	}
-	keyPress(app, tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	keyPress(app, tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 	if app.cursor != 0 {
 		t.Fatalf("滚轮向上后 cursor=%d, want 0", app.cursor)
 	}
 	// 搜索输入态下滚轮不移动光标
 	keyPress(app, runeKey("/"))
 	before := app.cursor
-	keyPress(app, tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	keyPress(app, tea.MouseWheelMsg{Button: tea.MouseWheelDown})
 	if app.cursor != before {
 		t.Fatalf("输入态滚轮不应移动光标: %d -> %d", before, app.cursor)
 	}
@@ -781,29 +788,29 @@ func TestLargeListNavigationAndScroll(t *testing.T) {
 		t.Fatalf("rows = %d, want 602", len(app.rows))
 	}
 
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEnd})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEnd})
 	if app.cursor != len(app.rows)-1 {
 		t.Fatalf("End 后 cursor=%d, want %d", app.cursor, len(app.rows)-1)
 	}
 	if app.cursor < app.offset || app.cursor >= app.offset+vh {
 		t.Fatalf("End 后光标不可见: cursor=%d offset=%d vh=%d", app.cursor, app.offset, vh)
 	}
-	keyPress(app, tea.KeyMsg{Type: tea.KeyHome})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyHome})
 	if app.cursor != 0 || app.offset != 0 {
 		t.Fatalf("Home 后 cursor=%d offset=%d", app.cursor, app.offset)
 	}
-	keyPress(app, tea.KeyMsg{Type: tea.KeyPgDown})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	if app.cursor != vh {
 		t.Fatalf("PgDown 后 cursor=%d, want %d", app.cursor, vh)
 	}
-	keyPress(app, tea.KeyMsg{Type: tea.KeyPgUp})
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyPgUp})
 	if app.cursor != 0 {
 		t.Fatalf("PgUp 后 cursor=%d, want 0", app.cursor)
 	}
 
 	// 窗口 resize 变矮后光标仍需可见
 	for i := 0; i < 15; i++ {
-		keyPress(app, tea.KeyMsg{Type: tea.KeyDown})
+		keyPress(app, tea.KeyPressMsg{Code: tea.KeyDown})
 	}
 	keyPress(app, tea.WindowSizeMsg{Width: 60, Height: 8})
 	vh = app.visibleHeight()

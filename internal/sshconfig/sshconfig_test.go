@@ -2,6 +2,7 @@ package sshconfig
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -76,12 +77,12 @@ Host hash-alias
 	}
 	pw := byAlias["prod-web"]
 	if pw.HostName != "10.0.0.1" || pw.User != "defaultuser" || pw.Port != 2200 || pw.Group != "prod" ||
-		pw.IdentityFile != home+"/.ssh/prod_key" {
+		pw.IdentityFile != filepath.Join(home, ".ssh", "prod_key") {
 		t.Fatalf("prod-web 解析不符: %+v", pw)
 	}
 	dd := byAlias["dev-db"]
 	if dd.HostName != "dev.example.com" || dd.User != "devuser" || dd.Port != 2222 || dd.Group != "dev" ||
-		dd.IdentityFile != home+"/.ssh/id_default" {
+		dd.IdentityFile != filepath.Join(home, ".ssh", "id_default") {
 		t.Fatalf("dev-db 解析不符: %+v", dd)
 	}
 	lone := byAlias["lone"]

@@ -5,7 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -23,17 +24,25 @@ var (
 	styleDialog      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
 )
 
+// fullscreenView 构造全屏 + 鼠标滚轮模式的 tea.View。
+func fullscreenView(content string) tea.View {
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
+}
+
 // View 渲染当前界面。
-func (a *App) View() string {
+func (a *App) View() tea.View {
 	switch a.mode {
 	case modeForm:
-		return a.viewForm()
+		return fullscreenView(a.viewForm())
 	case modeConfirmDelete:
-		return a.viewDeleteConfirm()
+		return fullscreenView(a.viewDeleteConfirm())
 	case modeRenameGroup:
-		return a.viewRenameGroup()
+		return fullscreenView(a.viewRenameGroup())
 	default:
-		return a.viewList()
+		return fullscreenView(a.viewList())
 	}
 }
 

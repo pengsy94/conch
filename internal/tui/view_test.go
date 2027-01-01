@@ -7,7 +7,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
 	"conch/internal/store"
@@ -54,7 +55,7 @@ func TestViewNarrowHidesNoteAndMasksPassword(t *testing.T) {
 	app.rebuild()
 
 	app.width, app.height = 120, 24
-	wide := app.View()
+	wide := app.View().Content
 	if !strings.Contains(wide, "备注") || !strings.Contains(wide, "NOTE-TEXT") {
 		t.Fatalf("宽屏应显示备注列:\n%s", wide)
 	}
@@ -66,7 +67,7 @@ func TestViewNarrowHidesNoteAndMasksPassword(t *testing.T) {
 	}
 
 	app.width, app.height = 50, 24
-	narrow := app.View()
+	narrow := app.View().Content
 	if strings.Contains(narrow, "备注") || strings.Contains(narrow, "NOTE-TEXT") {
 		t.Fatalf("窄屏应隐藏备注列:\n%s", narrow)
 	}
@@ -74,7 +75,7 @@ func TestViewNarrowHidesNoteAndMasksPassword(t *testing.T) {
 		t.Fatalf("窄屏仍应显示密码掩码:\n%s", narrow)
 	}
 	for _, line := range strings.Split(narrow, "\n") {
-		if w := runewidth.StringWidth(line); w > 50 {
+		if w := ansi.StringWidth(line); w > 50 {
 			t.Fatalf("行宽 %d 超过终端宽度 50: %q", w, line)
 		}
 	}
@@ -89,7 +90,7 @@ func TestViewGroupAndServerHierarchy(t *testing.T) {
 	app.collapsed["prod"] = false
 	app.rebuild()
 	app.width, app.height = 80, 24
-	view := app.View()
+	view := app.View().Content
 
 	var groupLine, serverLine, headerLine string
 	for _, line := range strings.Split(view, "\n") {
@@ -117,6 +118,7 @@ func TestViewGroupAndServerHierarchy(t *testing.T) {
 }
 
 func displayIndex(s, sub string) int {
+	s = ansi.Strip(s)
 	i := strings.Index(s, sub)
 	if i < 0 {
 		return -1
@@ -132,7 +134,7 @@ func TestViewNoMatchPlaceholder(t *testing.T) {
 	}
 	app.filter = "zzz-no-match"
 	app.rebuild()
-	view := app.View()
+	view := app.View().Content
 	if !strings.Contains(view, "无匹配") {
 		t.Fatalf("无匹配时应显示占位:\n%s", view)
 	}
@@ -148,12 +150,12 @@ func TestViewRendersOnlyVisibleRows(t *testing.T) {
 	}
 	app := &App{servers: servers, collapsed: map[string]bool{}, width: 80, height: 12}
 	app.rebuild()
-	bottom := app.View()
+	bottom := app.View().Content
 	if strings.Contains(bottom, "srv-199") {
 		t.Fatalf("初始视图不应渲染视口外的末尾行:\n%s", bottom)
 	}
-	keyPress(app, tea.KeyMsg{Type: tea.KeyEnd})
-	view := app.View()
+	keyPress(app, tea.KeyPressMsg{Code: tea.KeyEnd})
+	view := app.View().Content
 	if !strings.Contains(view, "srv-199") {
 		t.Fatalf("End 后应渲染末尾行:\n%s", view)
 	}

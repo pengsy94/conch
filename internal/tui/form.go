@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 
 	"conch/internal/store"
 )
@@ -106,7 +106,7 @@ func (f *Form) setWidth(width int) {
 		w = 80
 	}
 	for i := range f.inputs {
-		f.inputs[i].Width = w
+		f.inputs[i].SetWidth(w)
 	}
 }
 
@@ -118,15 +118,15 @@ func (f *Form) moveFocus(delta int) tea.Cmd {
 }
 
 // Update 处理按键；返回是否提交、是否取消以及 textinput 产生的命令。
-func (f *Form) Update(msg tea.KeyMsg) (submitted, cancelled bool, cmd tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyEsc:
+func (f *Form) Update(msg tea.KeyPressMsg) (submitted, cancelled bool, cmd tea.Cmd) {
+	switch msg.String() {
+	case "esc":
 		return false, true, nil
-	case tea.KeyTab, tea.KeyDown:
+	case "tab", "down":
 		return false, false, f.moveFocus(1)
-	case tea.KeyShiftTab, tea.KeyUp:
+	case "shift+tab", "up":
 		return false, false, f.moveFocus(-1)
-	case tea.KeyEnter:
+	case "enter":
 		return true, false, nil
 	}
 	f.errMsg = ""

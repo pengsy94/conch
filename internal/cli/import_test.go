@@ -11,6 +11,7 @@ func TestImportSSHConfig(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("AppData", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
 
 	cfgPath := filepath.Join(dir, "config")
 	content := "Host prod-web\n    HostName 10.0.0.1\n    User root\n\nHost " +
