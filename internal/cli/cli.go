@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 
 	"conch/internal/crypto"
 	sftpx "conch/internal/sftp"
@@ -55,7 +56,7 @@ func Run(args []string) error {
 	case "import-ssh-config", "import-ssh":
 		return runImportSSHConfig(args[1:])
 	case "version", "--version", "-v":
-		fmt.Printf("conch %s\n", Version)
+		fmt.Printf("conch %s (%s)\n", Version, strings.ReplaceAll(BuildDate, "T", " "))
 		return nil
 	case "help", "-h", "--help":
 		fmt.Print(usage)

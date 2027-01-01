@@ -1,5 +1,6 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X conch/internal/cli.Version=$(VERSION)
+BUILD_DATE ?= $(shell date +%Y-%m-%dT%H:%M:%S)
+LDFLAGS := -s -w -X conch/internal/cli.Version=$(VERSION) -X conch/internal/cli.BuildDate=$(BUILD_DATE)
 DIST_DIR := dist
 TARGETS := darwin/arm64 darwin/amd64 windows/amd64
 

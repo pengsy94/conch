@@ -1,4 +1,7 @@
 package cli
 
-// Version 在构建时通过 -ldflags "-X conch/internal/cli.Version=..." 注入。
-var Version = "dev"
+// Version 与 BuildDate 在构建时通过 -ldflags "-X ..." 注入。
+var (
+	Version   = "dev"
+	BuildDate = "unknown"
+)
