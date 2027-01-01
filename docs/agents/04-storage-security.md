@@ -35,9 +35,15 @@ CREATE TABLE IF NOT EXISTS known_hosts (
   public_key BLOB NOT NULL,
   added_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL              -- 键值设置（如 collapsed_groups 保存分组折叠状态 JSON）
+);
 ```
 
 - 分组初版**不建独立 groups 表**，`group_name` 即分组标签：保存前去除首尾空白，空串视为未分组，建议限制在 32 字符以内。
-- 分组比较、排序、过滤均为大小写不敏感；重命名/删除分组通过批量更新组内记录实现（组级操作 UI 放 M4 可选）。
-- 手工排序：`group_order` 控制命名分组顺序，`sort_order` 控制组内服务器顺序；新服务器/新分组追加到各自末尾，换组时追加到新组末尾；未分组固定最后不参与分组排序。当前 `user_version = 2`，v1 旧库通过 `ALTER TABLE` 迁移补列。
+- 分组比较、排序、过滤均为大小写不敏感；分组重命名通过 `RenameGroup` 批量更新组内记录实现（TUI 组行按 `e`，改到已有组名时合并到目标组末尾）；删除分组暂未提供。
+- 手工排序：`group_order` 控制命名分组顺序，`sort_order` 控制组内服务器顺序；新服务器/新分组追加到各自末尾，换组时追加到新组末尾；未分组固定最后不参与分组排序。当前 `user_version = 3`；v1 旧库通过 `ALTER TABLE` 迁移补列，v2 旧库迁移新增 `settings` 表。
+- 设置表 `settings` 当前保存 `collapsed_groups`（JSON `map[string]bool`，仅命名分组，`true` 折叠 / `false` 展开），供 TUI 重启恢复折叠状态。
 - 改动 schema 时需提供兼容旧库的迁移（`PRAGMA user_version` 或类似机制），不要直接破坏已有数据。
