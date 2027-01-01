@@ -28,8 +28,10 @@ type Client struct {
 }
 
 // New 在已有的 SSH 连接上打开 SFTP 子系统。
+// 必须显式开启 UseConcurrentWrites：pkg/sftp 默认关闭并发写，
+// 否则上传的 ReadFrom 会退化为 32KB 单包串行（每个包等一次 RTT）。
 func New(sshClient *ssh.Client) (*Client, error) {
-	sc, err := pkgsftp.NewClient(sshClient)
+	sc, err := pkgsftp.NewClient(sshClient, pkgsftp.UseConcurrentWrites(true))
 	if err != nil {
 		return nil, fmt.Errorf("创建 SFTP 会话失败（SFTP 子系统）: %w", err)
 	}
@@ -255,7 +257,14 @@ func (c *Client) uploadSingle(ctx context.Context, localPath, remotePath string,
 	}
 	n, err := dst.ReadFrom(&progressReader{ctx: ctx, r: src, tracker: tracker, remaining: remaining})
 	if err != nil {
-		return offset + n, fmt.Errorf("上传 %s -> %s 失败: %w", localPath, absRemote, err)
+		// 并发写时失败点之后的分片可能已经落盘，远程文件会留下空洞或超出连续写入的偏移，
+		// 导致下次断点续传按文件大小计算的偏移不可靠；截断回本次上传起点。
+		truncErr := dst.Truncate(offset)
+		tracker.copied.Store(offset)
+		if truncErr != nil {
+			return offset, fmt.Errorf("上传 %s -> %s 失败: %w（回滚远程文件失败: %v）", localPath, absRemote, err, truncErr)
+		}
+		return offset, fmt.Errorf("上传 %s -> %s 失败: %w", localPath, absRemote, err)
 	}
 	if err := dst.Close(); err != nil {
 		return offset + n, fmt.Errorf("关闭远程文件 %s 失败: %w", absRemote, err)

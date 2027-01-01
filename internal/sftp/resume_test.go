@@ -234,6 +234,84 @@ func TestRecursiveResume(t *testing.T) {
 	}
 }
 
+func TestUploadCancelTruncatesToStart(t *testing.T) {
+	root, addr := startTestSFTP(t)
+	c := dialTestClient(t, addr)
+
+	payload := make([]byte, 1024*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(local, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 全新上传中途取消：并发写可能已落盘部分分片，应截断回起点 0。
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err := c.UploadContext(ctx, local, "cancel-fresh.bin", func(done, total int64) { cancel() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消上传应返回 context.Canceled，实际 %v", err)
+	}
+	info, err := os.Stat(filepath.Join(root, "cancel-fresh.bin"))
+	if err != nil {
+		t.Fatalf("Stat 远程文件: %v", err)
+	}
+	if info.Size() != 0 {
+		t.Fatalf("取消后远程文件应截断为 0 字节，实际 %d", info.Size())
+	}
+
+	// 续传中途取消：应截断回本次起点（已有前缀长度），前缀内容保持不变。
+	partLen := 128 * 1024
+	remotePath := filepath.Join(root, "cancel-resume.bin")
+	if err := os.WriteFile(remotePath, payload[:partLen], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	_, err = c.UploadResumeContext(ctx2, local, "cancel-resume.bin", func(done, total int64) { cancel2() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消续传应返回 context.Canceled，实际 %v", err)
+	}
+	info, err = os.Stat(remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != int64(partLen) {
+		t.Fatalf("取消续传后远程文件应截断回 %d 字节，实际 %d", partLen, info.Size())
+	}
+	got, err := os.ReadFile(remotePath)
+	if err != nil || !bytes.Equal(got, payload[:partLen]) {
+		t.Fatalf("取消续传后远端前缀内容被破坏: err=%v", err)
+	}
+}
+
+func TestUploadRecursiveCancelTruncatesToStart(t *testing.T) {
+	root, addr := startTestSFTP(t)
+	c := dialTestClient(t, addr)
+
+	localRoot := t.TempDir()
+	payload := make([]byte, 1024*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localRoot, "big.bin"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	_, _, err := c.UploadRecursiveContext(ctx, localRoot, "rcancel", func(done, total int64) { cancel() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("递归上传取消应返回 context.Canceled，实际 %v", err)
+	}
+	info, err := os.Stat(filepath.Join(root, "rcancel", "big.bin"))
+	if err != nil {
+		t.Fatalf("Stat 远程文件: %v", err)
+	}
+	if info.Size() != 0 {
+		t.Fatalf("递归上传取消后远程文件应截断为 0 字节，实际 %d", info.Size())
+	}
+}
+
 func TestContextCancel(t *testing.T) {
 	root, addr := startTestSFTP(t)
 	c := dialTestClient(t, addr)

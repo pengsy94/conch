@@ -328,16 +328,25 @@ func (c *Client) uploadRecursive(ctx context.Context, localRoot, remoteRoot stri
 			}
 		}
 		tracker.copied.Add(offset)
+		startCopied := tracker.copied.Load()
 		remaining := e.Size - offset
 		if remaining < 0 {
 			remaining = 0
 		}
 		_, copyErr := dst.ReadFrom(&progressReader{ctx: ctx, r: src, tracker: tracker, remaining: remaining})
+		if copyErr != nil {
+			// 并发写失败可能留下空洞，截断回本次上传起点，保证续传偏移可靠。
+			truncErr := dst.Truncate(offset)
+			_ = dst.Close()
+			_ = src.Close()
+			tracker.copied.Store(startCopied)
+			if truncErr != nil {
+				return files, startCopied, fmt.Errorf("上传 %s -> %s 失败: %w（回滚远程文件失败: %v）", localPath, target, copyErr, truncErr)
+			}
+			return files, startCopied, fmt.Errorf("上传 %s -> %s 失败: %w", localPath, target, copyErr)
+		}
 		closeRemoteErr := dst.Close()
 		_ = src.Close()
-		if copyErr != nil {
-			return files, tracker.copied.Load(), fmt.Errorf("上传 %s -> %s 失败: %w", localPath, target, copyErr)
-		}
 		if closeRemoteErr != nil {
 			return files, tracker.copied.Load(), fmt.Errorf("关闭远程文件 %s 失败: %w", target, closeRemoteErr)
 		}
