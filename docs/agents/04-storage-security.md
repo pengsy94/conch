@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS servers (
   password   BLOB,                 -- AES-256-GCM 密文；NULL 表示使用私钥/agent
   identity   TEXT,                 -- 可选：私钥路径
   note       TEXT,
+  group_order INTEGER NOT NULL DEFAULT 0, -- 分组整体顺序（同组一致；未分组固定最后）
+  sort_order  INTEGER NOT NULL DEFAULT 0, -- 组内服务器顺序
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -37,4 +39,5 @@ CREATE TABLE IF NOT EXISTS known_hosts (
 
 - 分组初版**不建独立 groups 表**，`group_name` 即分组标签：保存前去除首尾空白，空串视为未分组，建议限制在 32 字符以内。
 - 分组比较、排序、过滤均为大小写不敏感；重命名/删除分组通过批量更新组内记录实现（组级操作 UI 放 M4 可选）。
+- 手工排序：`group_order` 控制命名分组顺序，`sort_order` 控制组内服务器顺序；新服务器/新分组追加到各自末尾，换组时追加到新组末尾；未分组固定最后不参与分组排序。当前 `user_version = 2`，v1 旧库通过 `ALTER TABLE` 迁移补列。
 - 改动 schema 时需提供兼容旧库的迁移（`PRAGMA user_version` 或类似机制），不要直接破坏已有数据。
