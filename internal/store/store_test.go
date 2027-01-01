@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -134,7 +135,9 @@ func TestListServersOrdering(t *testing.T) {
 	for _, s := range list {
 		got = append(got, s.GroupName+"/"+s.Name)
 	}
-	want := []string{"alpha/a", "alpha/B", "Beta/b", "Beta/c", "/d", "/z"}
+	// 新分组按创建顺序追加（Beta 先于 alpha），新服务器追加到组内末尾，
+	// 未分组固定在最后，组内按 sort_order 排序。
+	want := []string{"Beta/b", "Beta/c", "alpha/B", "alpha/a", "/z", "/d"}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -199,6 +202,176 @@ func TestServerValidation(t *testing.T) {
 			t.Fatalf("case %d 应校验失败", i)
 		}
 	}
+}
+
+func listOrder(t *testing.T, db *DB) []string {
+	t.Helper()
+	list, err := db.ListServers()
+	if err != nil {
+		t.Fatalf("ListServers: %v", err)
+	}
+	var got []string
+	for _, s := range list {
+		got = append(got, s.GroupName+"/"+s.Name)
+	}
+	return got
+}
+
+func TestReorderGroupsAndServers(t *testing.T) {
+	db := openTestDB(t)
+	a1 := &Server{Name: "a1", GroupName: "A", Host: "h", Port: 22, Username: "u"}
+	a2 := &Server{Name: "a2", GroupName: "A", Host: "h", Port: 22, Username: "u"}
+	b1 := &Server{Name: "b1", GroupName: "B", Host: "h", Port: 22, Username: "u"}
+	u1 := &Server{Name: "u1", GroupName: "", Host: "h", Port: 22, Username: "u"}
+	for _, s := range []*Server{a1, a2, b1, u1} {
+		if err := db.CreateServer(s); err != nil {
+			t.Fatalf("CreateServer(%s): %v", s.Name, err)
+		}
+	}
+	if got := listOrder(t, db); !equal(got, []string{"A/a1", "A/a2", "B/b1", "/u1"}) {
+		t.Fatalf("初始顺序不符: %v", got)
+	}
+
+	// 分组顺序调整并持久化；未分组始终最后
+	if err := db.SetGroupOrder([]string{"B", "A"}); err != nil {
+		t.Fatalf("SetGroupOrder: %v", err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"B/b1", "A/a1", "A/a2", "/u1"}) {
+		t.Fatalf("分组调整后顺序不符: %v", got)
+	}
+	if err := db.SetGroupOrder([]string{"", "A", "B"}); err != nil {
+		t.Fatalf("SetGroupOrder with ungrouped: %v", err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"A/a1", "A/a2", "B/b1", "/u1"}) {
+		t.Fatalf("未分组应保持最后: %v", got)
+	}
+
+	// 组内服务器顺序调整并持久化
+	if err := db.SetServerOrder([]int64{a2.ID, a1.ID}); err != nil {
+		t.Fatalf("SetServerOrder: %v", err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"A/a2", "A/a1", "B/b1", "/u1"}) {
+		t.Fatalf("服务器调整后顺序不符: %v", got)
+	}
+	got, err := db.GetServerByName("a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SortOrder != 1 {
+		t.Fatalf("a1 SortOrder = %d, want 1", got.SortOrder)
+	}
+
+	// 新服务器追加到组内末尾，新分组追加到命名分组末尾
+	a3 := &Server{Name: "a3", GroupName: "A", Host: "h", Port: 22, Username: "u"}
+	if err := db.CreateServer(a3); err != nil {
+		t.Fatal(err)
+	}
+	c1 := &Server{Name: "c1", GroupName: "C", Host: "h", Port: 22, Username: "u"}
+	if err := db.CreateServer(c1); err != nil {
+		t.Fatal(err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"A/a2", "A/a1", "A/a3", "B/b1", "C/c1", "/u1"}) {
+		t.Fatalf("新增追加顺序不符: %v", got)
+	}
+
+	if err := db.SetServerOrder([]int64{a1.ID, 99999}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在的 ID 应返回 ErrNotFound: %v", err)
+	}
+}
+
+func TestUpdateServerGroupChangeAppends(t *testing.T) {
+	db := openTestDB(t)
+	a1 := &Server{Name: "a1", GroupName: "A", Host: "h", Port: 22, Username: "u"}
+	a2 := &Server{Name: "a2", GroupName: "A", Host: "h", Port: 22, Username: "u"}
+	b1 := &Server{Name: "b1", GroupName: "B", Host: "h", Port: 22, Username: "u"}
+	for _, s := range []*Server{a1, a2, b1} {
+		if err := db.CreateServer(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 同组内更新保留原顺序
+	a2.Note = "changed"
+	if err := db.UpdateServer(a2); err != nil {
+		t.Fatal(err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"A/a1", "A/a2", "B/b1"}) {
+		t.Fatalf("同组更新顺序应保留: %v", got)
+	}
+	// 更换分组追加到新组末尾
+	a1.Host = "h2"
+	a1.GroupName = "B"
+	if err := db.UpdateServer(a1); err != nil {
+		t.Fatal(err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"A/a2", "B/b1", "B/a1"}) {
+		t.Fatalf("换组应追加到新组末尾: %v", got)
+	}
+	got, err := db.GetServerByName("a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GroupName != "B" || got.SortOrder != 1 {
+		t.Fatalf("换组后顺序字段不符: %+v", got)
+	}
+}
+
+func TestMigrateV1ToV2(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conch.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(schemaV1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO servers (name, group_name, host, port, username) VALUES ('old', 'g', 'h', 22, 'u')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open v1 db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	var version int
+	if err := db.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != schemaVersion {
+		t.Fatalf("迁移后 user_version = %d, want %d", version, schemaVersion)
+	}
+	old, err := db.GetServerByName("old")
+	if err != nil {
+		t.Fatalf("旧记录应保留: %v", err)
+	}
+	if old.GroupOrder != 0 || old.SortOrder != 0 {
+		t.Fatalf("迁移后排序字段应为 0: %+v", old)
+	}
+	if err := db.CreateServer(&Server{Name: "new", GroupName: "g", Host: "h", Port: 22, Username: "u"}); err != nil {
+		t.Fatalf("迁移后应可新增: %v", err)
+	}
+	if got := listOrder(t, db); !equal(got, []string{"g/old", "g/new"}) {
+		t.Fatalf("迁移后顺序不符: %v", got)
+	}
+}
+
+func equal(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestKnownHosts(t *testing.T) {

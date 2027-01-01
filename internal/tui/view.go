@@ -13,8 +13,8 @@ var (
 	styleTitle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
 	styleMuted       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	styleGroup       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("237"))
-	styleCursor      = lipgloss.NewStyle().Reverse(true).Bold(true)
-	styleCursorGroup = lipgloss.NewStyle().Reverse(true).Bold(true).Foreground(lipgloss.Color("6"))
+	styleCursor      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("24"))
+	styleCursorGroup = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14")).Background(lipgloss.Color("25"))
 	styleFilter      = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	styleSearch      = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)
 	styleStatus      = lipgloss.NewStyle().Foreground(lipgloss.Color("7")).Background(lipgloss.Color("236"))
@@ -252,9 +252,9 @@ func (a *App) footerText() string {
 	}
 	if row, ok := a.currentRow(); ok {
 		if row.Kind == RowKindGroup {
-			return " Space/Enter 折叠/展开 · ←→ 折叠/展开 · a 新增 · / 搜索 · q 退出"
+			return " Space/Enter 折叠 · ←→ 折叠/展开 · J/K 调整分组顺序 · a 新增 · / 搜索 · q 退出"
 		}
-		return " Enter 登录 · e 编辑 · d 删除 · Space 折叠所在组 · a 新增 · / 搜索 · q 退出"
+		return " Enter 登录 · e 编辑 · d 删除 · Space 折叠组 · J/K 调整顺序 · a 新增 · / 搜索 · q 退出"
 	}
 	return " a 新增 · / 搜索 · q 退出"
 }

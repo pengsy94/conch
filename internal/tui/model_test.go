@@ -39,12 +39,67 @@ func keyPress(a *App, msg tea.Msg) {
 	_, _ = a.Update(msg)
 }
 
+func TestDefaultGroupCollapse(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "web", GroupName: "prod", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "u1", GroupName: "", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !app.collapsed["prod"] {
+		t.Fatal("命名分组应默认折叠")
+	}
+	if app.collapsed[""] {
+		t.Fatal("未分组应默认展开")
+	}
+	got := rowSummary(app.rows)
+	want := []string{"> prod (1)", "v (未分组) (1)", "  u1"}
+	if !equalStrings(got, want) {
+		t.Fatalf("默认折叠状态不符: got %v, want %v", got, want)
+	}
+
+	// 用户展开后，reload 应保留展开状态
+	keyPress(app, tea.KeyMsg{Type: tea.KeySpace})
+	if app.collapsed["prod"] || len(app.rows) != 4 {
+		t.Fatalf("按空格应展开分组: collapsed=%v rows=%d", app.collapsed["prod"], len(app.rows))
+	}
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if app.collapsed["prod"] {
+		t.Fatal("reload 后不应重置用户手动展开的分组")
+	}
+
+	// 会话中新出现的命名分组默认折叠
+	mustAddServer(t, db, &store.Server{Name: "new", GroupName: "beta", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !app.collapsed["beta"] {
+		t.Fatal("新出现的命名分组应默认折叠")
+	}
+	if app.collapsed["prod"] {
+		t.Fatal("已有分组的展开状态应保留")
+	}
+}
+
 func TestCollapseMovesCursorToGroupRow(t *testing.T) {
 	app, db := newTestApp(t)
 	mustAddServer(t, db, &store.Server{Name: "web", GroupName: "prod", Host: "h", Port: 22, Username: "u"})
 	mustAddServer(t, db, &store.Server{Name: "db", GroupName: "prod", Host: "h", Port: 22, Username: "u"})
 	if err := app.reload(); err != nil {
 		t.Fatal(err)
+	}
+	// 默认命名分组折叠，只剩组行
+	if !app.collapsed["prod"] || len(app.rows) != 1 {
+		t.Fatalf("命名分组应默认折叠: collapsed=%v rows=%d", app.collapsed["prod"], len(app.rows))
+	}
+	keyPress(app, tea.KeyMsg{Type: tea.KeyRight}) // 展开
+	if app.collapsed["prod"] {
+		t.Fatal("组应被展开")
+	}
+	if len(app.rows) != 3 {
+		t.Fatalf("展开后应有 3 行，实际 %d", len(app.rows))
 	}
 	// rows: [group prod] [db] [web]
 	keyPress(app, runeKey("j")) // 光标移到服务器行 db
@@ -62,14 +117,6 @@ func TestCollapseMovesCursorToGroupRow(t *testing.T) {
 	if len(app.rows) != 1 {
 		t.Fatalf("折叠后应只剩组行，实际 %d 行", len(app.rows))
 	}
-
-	keyPress(app, tea.KeyMsg{Type: tea.KeyRight}) // 展开
-	if app.collapsed["prod"] {
-		t.Fatal("组应被展开")
-	}
-	if len(app.rows) != 3 {
-		t.Fatalf("展开后应有 3 行，实际 %d", len(app.rows))
-	}
 }
 
 func TestSearchInputAndFilter(t *testing.T) {
@@ -80,6 +127,10 @@ func TestSearchInputAndFilter(t *testing.T) {
 	if err := app.reload(); err != nil {
 		t.Fatal(err)
 	}
+	// 展开全部分组以验证过滤/清空后的行数
+	app.collapsed["prod"] = false
+	app.collapsed["test"] = false
+	app.rebuild()
 
 	keyPress(app, runeKey("/"))
 	if app.mode != modeSearch {
@@ -168,6 +219,8 @@ func TestDeleteConfirmation(t *testing.T) {
 	if err := app.reload(); err != nil {
 		t.Fatal(err)
 	}
+	app.collapsed["prod"] = false
+	app.rebuild()
 	keyPress(app, tea.KeyMsg{Type: tea.KeyDown}) // 服务器行
 	keyPress(app, runeKey("d"))
 	if app.mode != modeConfirmDelete || app.deleteTarget == nil {
@@ -233,6 +286,8 @@ func TestFormAddAndEditKeepsPassword(t *testing.T) {
 	if err := app.reload(); err != nil {
 		t.Fatal(err)
 	}
+	app.collapsed["prod"] = false
+	app.rebuild()
 	// rows: [group prod] [web]
 	app.cursor = 1
 	keyPress(app, runeKey("e"))
@@ -268,6 +323,147 @@ func TestFormAddAndEditKeepsPassword(t *testing.T) {
 	if app.mode != modeForm {
 		t.Fatal("重名应停留在表单")
 	}
+}
+
+func TestReorderGroupsWithJK(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "a1", GroupName: "alpha", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "b1", GroupName: "beta", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "u1", GroupName: "", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	got := rowSummary(app.rows)
+	want := []string{"> alpha (1)", "> beta (1)", "v (未分组) (1)", "  u1"}
+	if !equalStrings(got, want) {
+		t.Fatalf("初始行不符: got %v want %v", got, want)
+	}
+
+	// 光标在 alpha 组行，按 J 下移，与 beta 交换，光标跟随 alpha
+	keyPress(app, runeKey("J"))
+	if app.status != "" {
+		t.Fatalf("调整分组不应报错: %s", app.status)
+	}
+	got = rowSummary(app.rows)
+	want = []string{"> beta (1)", "> alpha (1)", "v (未分组) (1)", "  u1"}
+	if !equalStrings(got, want) {
+		t.Fatalf("J 下移分组后顺序不符: got %v want %v", got, want)
+	}
+	row, ok := app.currentRow()
+	if !ok || row.Kind != RowKindGroup || row.Group.Name != "alpha" {
+		t.Fatalf("光标应跟随 alpha 组行，实际 %+v", row)
+	}
+	if gotDB := listOrderInTUI(t, db); !equalStrings(gotDB, []string{"beta/b1", "alpha/a1", "/u1"}) {
+		t.Fatalf("分组顺序未持久化: %v", gotDB)
+	}
+
+	// 按 K 上移回原位
+	keyPress(app, runeKey("K"))
+	got = rowSummary(app.rows)
+	if !equalStrings(got, []string{"> alpha (1)", "> beta (1)", "v (未分组) (1)", "  u1"}) {
+		t.Fatalf("K 上移后顺序不符: %v", got)
+	}
+	// 已在最前，再按 K 提示
+	keyPress(app, runeKey("K"))
+	if app.status != "分组已在最前" {
+		t.Fatalf("应为已在最前提示，实际 %q", app.status)
+	}
+
+	// 未分组不可移动
+	app.cursor = 2
+	keyPress(app, runeKey("J"))
+	if app.status != "未分组固定排在最后，不能调整位置" {
+		t.Fatalf("未分组应拒绝移动，实际 %q", app.status)
+	}
+}
+
+func TestReorderServersWithJK(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "s1", GroupName: "g", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "s2", GroupName: "g", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "s3", GroupName: "g", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	app.collapsed["g"] = false
+	app.rebuild()
+	if !equalStrings(rowSummary(app.rows), []string{"v g (3)", "  s1", "  s2", "  s3"}) {
+		t.Fatalf("初始服务器顺序不符: %v", rowSummary(app.rows))
+	}
+
+	// 光标移到 s1 后按 J 下移
+	app.cursor = 1
+	keyPress(app, runeKey("J"))
+	if app.status != "" {
+		t.Fatalf("调整服务器不应报错: %s", app.status)
+	}
+	if !equalStrings(rowSummary(app.rows), []string{"v g (3)", "  s2", "  s1", "  s3"}) {
+		t.Fatalf("J 下移服务器后顺序不符: %v", rowSummary(app.rows))
+	}
+	row, ok := app.currentRow()
+	if !ok || row.Server == nil || row.Server.Name != "s1" {
+		t.Fatalf("光标应跟随 s1，实际 %+v", row)
+	}
+	// 持久化校验：重新从数据库构造视图仍保持顺序
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	app.collapsed["g"] = false
+	app.rebuild()
+	if !equalStrings(rowSummary(app.rows), []string{"v g (3)", "  s2", "  s1", "  s3"}) {
+		t.Fatalf("服务器顺序未持久化: %v", rowSummary(app.rows))
+	}
+
+	// K 上移回到 s1 在 s2 前
+	app.cursor = 2
+	keyPress(app, runeKey("K"))
+	if !equalStrings(rowSummary(app.rows), []string{"v g (3)", "  s1", "  s2", "  s3"}) {
+		t.Fatalf("K 上移服务器后顺序不符: %v", rowSummary(app.rows))
+	}
+	// 已在最前再按 K
+	app.cursor = 1
+	keyPress(app, runeKey("K"))
+	if app.status != "服务器已在组内最前" {
+		t.Fatalf("应提示已在组内最前，实际 %q", app.status)
+	}
+	// 已在最后再按 J
+	app.cursor = 3
+	keyPress(app, runeKey("J"))
+	if app.status != "服务器已在组内最后" {
+		t.Fatalf("应提示已在组内最后，实际 %q", app.status)
+	}
+}
+
+func TestReorderDisabledWhileFiltered(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "s1", GroupName: "g", Host: "h", Port: 22, Username: "u"})
+	mustAddServer(t, db, &store.Server{Name: "s2", GroupName: "g", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	app.filter = "s"
+	app.rebuild()
+	app.cursor = 1 // 过滤强制展开后的服务器行
+	keyPress(app, runeKey("J"))
+	if app.status != "过滤状态下不能调整顺序，请先清空过滤" {
+		t.Fatalf("过滤状态应禁用调序，实际 %q", app.status)
+	}
+	if got := listOrderInTUI(t, db); !equalStrings(got, []string{"g/s1", "g/s2"}) {
+		t.Fatalf("过滤状态下顺序不应变化: %v", got)
+	}
+}
+
+func listOrderInTUI(t *testing.T, db *store.DB) []string {
+	t.Helper()
+	list, err := db.ListServers()
+	if err != nil {
+		t.Fatalf("ListServers: %v", err)
+	}
+	var out []string
+	for _, s := range list {
+		out = append(out, s.GroupName+"/"+s.Name)
+	}
+	return out
 }
 
 func TestLargeListNavigationAndScroll(t *testing.T) {

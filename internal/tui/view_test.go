@@ -50,6 +50,8 @@ func TestViewNarrowHidesNoteAndMasksPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	app.collapsed["prod"] = false
+	app.rebuild()
 
 	app.width, app.height = 120, 24
 	wide := app.View()
@@ -84,6 +86,8 @@ func TestViewGroupAndServerHierarchy(t *testing.T) {
 	if err := app.reload(); err != nil {
 		t.Fatal(err)
 	}
+	app.collapsed["prod"] = false
+	app.rebuild()
 	app.width, app.height = 80, 24
 	view := app.View()
 

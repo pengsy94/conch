@@ -12,7 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 var (
 	ErrNotFound      = errors.New("记录不存在")
@@ -35,6 +35,10 @@ type Server struct {
 	Password  []byte // AES-256-GCM 密文；nil 表示未设置密码
 	Identity  string
 	Note      string
+	// GroupOrder 控制分组整体顺序（同组服务器相同；未分组固定最后，不参与排序）
+	GroupOrder int
+	// SortOrder 控制组内服务器顺序
+	SortOrder int
 	CreatedAt string
 	UpdatedAt string
 }
@@ -100,15 +104,20 @@ func migrate(db *sql.DB) error {
 	switch {
 	case version == schemaVersion:
 		return nil
-	case version == 0:
+	case version == 0, version == 1:
 		tx, err := db.Begin()
 		if err != nil {
 			return fmt.Errorf("开启迁移事务失败: %w", err)
 		}
 		defer func() { _ = tx.Rollback() }()
 
-		if _, err := tx.Exec(schemaV1); err != nil {
-			return fmt.Errorf("初始化数据库表失败: %w", err)
+		if version == 0 {
+			if _, err := tx.Exec(schemaV1); err != nil {
+				return fmt.Errorf("初始化数据库表失败: %w", err)
+			}
+		}
+		if _, err := tx.Exec(migrationV2); err != nil {
+			return fmt.Errorf("迁移数据库结构到 v2 失败: %w", err)
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return fmt.Errorf("写入数据库版本失败: %w", err)
@@ -123,6 +132,11 @@ func migrate(db *sql.DB) error {
 		return fmt.Errorf("不支持的数据库版本 %d（当前最高 %d）", version, schemaVersion)
 	}
 }
+
+const migrationV2 = `
+ALTER TABLE servers ADD COLUMN group_order INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE servers ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;
+`
 
 const schemaV1 = `
 CREATE TABLE IF NOT EXISTS servers (
@@ -186,7 +200,34 @@ func fromNullString(ns sql.NullString) string {
 	return ""
 }
 
+func nextGroupOrder(tx *sql.Tx, group string) (int, error) {
+	if group == "" {
+		return 0, nil
+	}
+	var order int
+	err := tx.QueryRow(`SELECT group_order FROM servers WHERE group_name = ? ORDER BY id LIMIT 1`, group).Scan(&order)
+	if err == nil {
+		return order, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(group_order), -1) + 1 FROM servers WHERE group_name != ''`).Scan(&order); err != nil {
+		return 0, err
+	}
+	return order, nil
+}
+
+func nextSortOrder(tx *sql.Tx, group string) (int, error) {
+	var order int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) + 1 FROM servers WHERE group_name = ?`, group).Scan(&order); err != nil {
+		return 0, err
+	}
+	return order, nil
+}
+
 // CreateServer 插入一条服务器记录并回填 ID 与时间戳。
+// 新服务器追加到所在组末尾，新分组追加到命名分组末尾。
 func (d *DB) CreateServer(s *Server) error {
 	if err := validateServer(s); err != nil {
 		return err
@@ -195,11 +236,26 @@ func (d *DB) CreateServer(s *Server) error {
 	if len(s.Password) > 0 {
 		password = s.Password
 	}
-	res, err := d.db.Exec(
-		`INSERT INTO servers (name, group_name, host, port, username, password, identity, note)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+
+	tx, err := d.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	groupOrder, err := nextGroupOrder(tx, s.GroupName)
+	if err != nil {
+		return fmt.Errorf("计算分组顺序失败: %w", err)
+	}
+	sortOrder, err := nextSortOrder(tx, s.GroupName)
+	if err != nil {
+		return fmt.Errorf("计算服务器顺序失败: %w", err)
+	}
+	res, err := tx.Exec(
+		`INSERT INTO servers (name, group_name, host, port, username, password, identity, note, group_order, sort_order)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.Name, s.GroupName, s.Host, s.Port, s.Username, password,
-		nullableString(s.Identity), nullableString(s.Note),
+		nullableString(s.Identity), nullableString(s.Note), groupOrder, sortOrder,
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -211,18 +267,23 @@ func (d *DB) CreateServer(s *Server) error {
 	if err != nil {
 		return fmt.Errorf("获取记录 ID 失败: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交服务器记录失败: %w", err)
+	}
 	s.ID = id
+	s.GroupOrder = groupOrder
+	s.SortOrder = sortOrder
 	return nil
 }
 
-const serverColumns = `id, name, group_name, host, port, username, password, identity, note, created_at, updated_at`
+const serverColumns = `id, name, group_name, host, port, username, password, identity, note, group_order, sort_order, created_at, updated_at`
 
 func scanServer(scanner interface{ Scan(...any) error }) (*Server, error) {
 	var s Server
 	var identity, note sql.NullString
 	if err := scanner.Scan(
 		&s.ID, &s.Name, &s.GroupName, &s.Host, &s.Port, &s.Username,
-		&s.Password, &identity, &note, &s.CreatedAt, &s.UpdatedAt,
+		&s.Password, &identity, &note, &s.GroupOrder, &s.SortOrder, &s.CreatedAt, &s.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -231,12 +292,13 @@ func scanServer(scanner interface{ Scan(...any) error }) (*Server, error) {
 	return &s, nil
 }
 
-// ListServers 返回全部服务器：未分组置底，组名与名称不区分大小写升序。
+// ListServers 返回全部服务器：未分组置底，按 group_order / sort_order 排序，
+// 顺序相同再按组名与名称不区分大小写升序。
 func (d *DB) ListServers() ([]*Server, error) {
 	rows, err := d.db.Query(
 		`SELECT ` + serverColumns + ` FROM servers
 		 ORDER BY CASE WHEN group_name = '' THEN 1 ELSE 0 END,
-		          lower(group_name), lower(name), id`,
+		          group_order, lower(group_name), sort_order, lower(name), id`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("查询服务器列表失败: %w", err)
@@ -258,6 +320,7 @@ func (d *DB) ListServers() ([]*Server, error) {
 }
 
 // UpdateServer 按 ID 更新服务器记录（Password 为空表示不设置密码，需调用方自行保留原密文）。
+// 同组内更新保留原顺序；更换分组时追加到新组末尾。
 func (d *DB) UpdateServer(s *Server) error {
 	if s.ID <= 0 {
 		return fmt.Errorf("更新服务器失败: 缺少记录 ID")
@@ -269,13 +332,42 @@ func (d *DB) UpdateServer(s *Server) error {
 	if len(s.Password) > 0 {
 		password = s.Password
 	}
-	res, err := d.db.Exec(
+
+	tx, err := d.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var oldGroup string
+	var groupOrder, sortOrder int
+	err = tx.QueryRow(`SELECT group_name, group_order, sort_order FROM servers WHERE id = ?`, s.ID).
+		Scan(&oldGroup, &groupOrder, &sortOrder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("读取服务器记录失败: %w", err)
+	}
+	if s.GroupName != oldGroup {
+		groupOrder, err = nextGroupOrder(tx, s.GroupName)
+		if err != nil {
+			return fmt.Errorf("计算分组顺序失败: %w", err)
+		}
+		sortOrder, err = nextSortOrder(tx, s.GroupName)
+		if err != nil {
+			return fmt.Errorf("计算服务器顺序失败: %w", err)
+		}
+	}
+
+	_, err = tx.Exec(
 		`UPDATE servers
 		 SET name = ?, group_name = ?, host = ?, port = ?, username = ?,
-		     password = ?, identity = ?, note = ?, updated_at = datetime('now')
+		     password = ?, identity = ?, note = ?, group_order = ?, sort_order = ?,
+		     updated_at = datetime('now')
 		 WHERE id = ?`,
 		s.Name, s.GroupName, s.Host, s.Port, s.Username, password,
-		nullableString(s.Identity), nullableString(s.Note), s.ID,
+		nullableString(s.Identity), nullableString(s.Note), groupOrder, sortOrder, s.ID,
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -283,12 +375,61 @@ func (d *DB) UpdateServer(s *Server) error {
 		}
 		return fmt.Errorf("更新服务器记录失败: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("获取更新行数失败: %w", err)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交服务器更新失败: %w", err)
 	}
-	if n == 0 {
-		return ErrNotFound
+	s.GroupOrder = groupOrder
+	s.SortOrder = sortOrder
+	return nil
+}
+
+// SetGroupOrder 按给定顺序重命名分组的 group_order（未分组空字符串固定最后，不参与）。
+func (d *DB) SetGroupOrder(names []string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	order := 0
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE servers SET group_order = ? WHERE group_name = ?`, order, name); err != nil {
+			return fmt.Errorf("更新分组顺序失败: %w", err)
+		}
+		order++
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交分组顺序失败: %w", err)
+	}
+	return nil
+}
+
+// SetServerOrder 按给定 ID 顺序重写组内服务器的 sort_order。
+func (d *DB) SetServerOrder(ids []int64) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for i, id := range ids {
+		res, err := tx.Exec(`UPDATE servers SET sort_order = ? WHERE id = ?`, i, id)
+		if err != nil {
+			return fmt.Errorf("更新服务器顺序失败: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("获取更新行数失败: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交服务器顺序失败: %w", err)
 	}
 	return nil
 }

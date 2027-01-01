@@ -33,8 +33,9 @@ type Row struct {
 // BuildRows 将服务器列表扁平化为可见行。纯函数，无副作用。
 //
 // 规则：
-//   - 空 group_name 为"未分组"，永远排最后；其余组按 strings.ToLower 升序。
-//   - 组内按 name（strings.ToLower）升序，id 兜底。
+//   - 空 group_name 为"未分组"，永远排最后；其余组按 GroupOrder 升序，
+//     相同再按 strings.ToLower 升序。
+//   - 组内按 SortOrder 升序，相同再按 name（strings.ToLower）升序，id 兜底。
 //   - 折叠组只产出组行；过滤模式下所有命中组强制展开，不受 collapsed 影响。
 //   - 过滤大小写不敏感，匹配 name、host、group_name、username、note；
 //     无命中的组隐藏，全部无命中时返回空切片。
@@ -45,7 +46,12 @@ func BuildRows(servers []*store.Server, collapsed map[string]bool, filter string
 	query := strings.ToLower(filter)
 	filtering := filter != ""
 
-	grouped := make(map[string][]*store.Server)
+	type groupBucket struct {
+		name    string
+		order   int
+		servers []*store.Server
+	}
+	grouped := make(map[string]*groupBucket)
 	for _, s := range servers {
 		if s == nil {
 			continue
@@ -53,32 +59,45 @@ func BuildRows(servers []*store.Server, collapsed map[string]bool, filter string
 		if filtering && !matchesFilter(s, query) {
 			continue
 		}
-		grouped[s.GroupName] = append(grouped[s.GroupName], s)
+		b, ok := grouped[s.GroupName]
+		if !ok {
+			b = &groupBucket{name: s.GroupName, order: s.GroupOrder}
+			grouped[s.GroupName] = b
+		} else if s.GroupOrder < b.order {
+			b.order = s.GroupOrder
+		}
+		b.servers = append(b.servers, s)
 	}
 	if len(grouped) == 0 {
 		return nil
 	}
 
-	groups := make([]string, 0, len(grouped))
-	for name := range grouped {
-		groups = append(groups, name)
+	buckets := make([]*groupBucket, 0, len(grouped))
+	for _, b := range grouped {
+		buckets = append(buckets, b)
 	}
-	sort.Slice(groups, func(i, j int) bool {
-		gi, gj := groups[i], groups[j]
-		if (gi == "") != (gj == "") {
-			return gj == "" // 未分组（空串）永远靠后
+	sort.Slice(buckets, func(i, j int) bool {
+		bi, bj := buckets[i], buckets[j]
+		if (bi.name == "") != (bj.name == "") {
+			return bj.name == "" // 未分组（空串）永远靠后
 		}
-		li, lj := strings.ToLower(gi), strings.ToLower(gj)
+		if bi.name != "" && bi.order != bj.order {
+			return bi.order < bj.order
+		}
+		li, lj := strings.ToLower(bi.name), strings.ToLower(bj.name)
 		if li != lj {
 			return li < lj
 		}
-		return gi < gj
+		return bi.name < bj.name
 	})
 
 	var rows []Row
-	for _, name := range groups {
-		list := grouped[name]
+	for _, b := range buckets {
+		list := b.servers
 		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].SortOrder != list[j].SortOrder {
+				return list[i].SortOrder < list[j].SortOrder
+			}
 			ni, nj := strings.ToLower(list[i].Name), strings.ToLower(list[j].Name)
 			if ni != nj {
 				return ni < nj
@@ -86,11 +105,11 @@ func BuildRows(servers []*store.Server, collapsed map[string]bool, filter string
 			return list[i].ID < list[j].ID
 		})
 
-		isCollapsed := !filtering && collapsed[name]
+		isCollapsed := !filtering && collapsed[b.name]
 		rows = append(rows, Row{
 			Kind: RowKindGroup,
 			Group: RowGroup{
-				Name:      name,
+				Name:      b.name,
 				Count:     len(list),
 				Collapsed: isCollapsed,
 			},

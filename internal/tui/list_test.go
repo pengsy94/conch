@@ -142,6 +142,25 @@ func TestBuildRowsFilter(t *testing.T) {
 	}
 }
 
+func TestBuildRowsManualOrder(t *testing.T) {
+	servers := []*store.Server{
+		{ID: 1, Name: "z", GroupName: "B", GroupOrder: 0, SortOrder: 0},
+		{ID: 2, Name: "a", GroupName: "A", GroupOrder: 1, SortOrder: 0},
+		{ID: 3, Name: "u", GroupName: "", GroupOrder: -5, SortOrder: 0},
+		{ID: 4, Name: "b2", GroupName: "B", GroupOrder: 0, SortOrder: 1},
+		{ID: 5, Name: "b1", GroupName: "B", GroupOrder: 0, SortOrder: 2},
+	}
+	got := rowSummary(BuildRows(servers, nil, ""))
+	want := []string{
+		"v B (3)", "  z", "  b2", "  b1",
+		"v A (1)", "  a",
+		"v (未分组) (1)", "  u", // 未分组即使 group_order 更小也固定最后
+	}
+	if !equalStrings(got, want) {
+		t.Fatalf("手动顺序未生效: got %v, want %v", got, want)
+	}
+}
+
 func TestBuildRowsEmpty(t *testing.T) {
 	if got := BuildRows(nil, nil, ""); len(got) != 0 {
 		t.Fatalf("空列表应返回空，实际 %v", got)

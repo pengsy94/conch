@@ -62,6 +62,22 @@ func (a *App) reload() error {
 		return err
 	}
 	a.servers = list
+	// 命名分组默认折叠（保留用户已展开的 false 状态），未分组默认展开。
+	current := make(map[string]bool)
+	for _, s := range a.servers {
+		if s.GroupName == "" {
+			continue
+		}
+		if _, seen := current[s.GroupName]; seen {
+			continue
+		}
+		if v, ok := a.collapsed[s.GroupName]; ok {
+			current[s.GroupName] = v
+		} else {
+			current[s.GroupName] = true
+		}
+	}
+	a.collapsed = current
 	a.rebuild()
 	return nil
 }
@@ -215,10 +231,134 @@ func (a *App) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			a.setGroupCollapsed(row.Server.GroupName, false)
 		}
+	case "J":
+		a.moveCurrentRow(1)
+	case "K":
+		a.moveCurrentRow(-1)
 	case "f", "u", "g":
 		a.status = "该功能将在后续里程碑（M2/M3）提供"
 	}
 	return a, nil
+}
+
+func (a *App) moveCurrentRow(delta int) {
+	if a.filter != "" {
+		a.status = "过滤状态下不能调整顺序，请先清空过滤"
+		return
+	}
+	row, ok := a.currentRow()
+	if !ok {
+		return
+	}
+	switch row.Kind {
+	case RowKindGroup:
+		a.moveGroup(row.Group.Name, delta)
+	case RowKindServer:
+		a.moveServer(row.Server, delta)
+	}
+}
+
+func (a *App) moveGroup(name string, delta int) {
+	if name == "" {
+		a.status = "未分组固定排在最后，不能调整位置"
+		return
+	}
+	var names []string
+	pos := -1
+	for _, r := range a.rows {
+		if r.Kind == RowKindGroup && r.Group.Name != "" {
+			if r.Group.Name == name {
+				pos = len(names)
+			}
+			names = append(names, r.Group.Name)
+		}
+	}
+	if pos < 0 {
+		return
+	}
+	target := pos + delta
+	if target < 0 || target >= len(names) {
+		if delta < 0 {
+			a.status = "分组已在最前"
+		} else {
+			a.status = "分组已在最后"
+		}
+		return
+	}
+	names[pos], names[target] = names[target], names[pos]
+	if err := a.db.SetGroupOrder(names); err != nil {
+		a.status = "调整分组顺序失败: " + err.Error()
+		return
+	}
+	if err := a.reload(); err != nil {
+		a.status = "刷新列表失败: " + err.Error()
+		return
+	}
+	a.focusGroupRow(name)
+	a.status = ""
+}
+
+func (a *App) moveServer(srv *store.Server, delta int) {
+	var ids []int64
+	pos := -1
+	for _, r := range a.rows {
+		if r.Kind == RowKindServer && r.Server.GroupName == srv.GroupName {
+			if r.Server.ID == srv.ID {
+				pos = len(ids)
+			}
+			ids = append(ids, r.Server.ID)
+		}
+	}
+	if pos < 0 {
+		return
+	}
+	target := pos + delta
+	if target < 0 || target >= len(ids) {
+		if delta < 0 {
+			a.status = "服务器已在组内最前"
+		} else {
+			a.status = "服务器已在组内最后"
+		}
+		return
+	}
+	ids[pos], ids[target] = ids[target], ids[pos]
+	if err := a.db.SetServerOrder(ids); err != nil {
+		a.status = "调整服务器顺序失败: " + err.Error()
+		return
+	}
+	if err := a.reload(); err != nil {
+		a.status = "刷新列表失败: " + err.Error()
+		return
+	}
+	a.focusServerRow(srv.ID)
+	a.status = ""
+}
+
+func (a *App) focusGroupRow(name string) {
+	for i, r := range a.rows {
+		if r.Kind == RowKindGroup && r.Group.Name == name {
+			a.cursor = i
+			a.ensureCursorVisible()
+			return
+		}
+	}
+}
+
+func (a *App) focusServerRow(id int64) {
+	for i, r := range a.rows {
+		if r.Kind == RowKindServer && r.Server.ID == id {
+			a.cursor = i
+			a.ensureCursorVisible()
+			return
+		}
+	}
+}
+
+func (a *App) ensureCursorVisible() {
+	a.cursor = ClampCursor(a.cursor, len(a.rows))
+	height := a.visibleHeight()
+	a.offset = EnsureVisible(a.cursor, a.offset, height)
+	a.offset = ClampOffset(a.offset, len(a.rows), height)
 }
 
 func (a *App) toggleGroup(groupName string) {
@@ -237,11 +377,7 @@ func (a *App) setGroupCollapsed(groupName string, collapse bool) {
 	if a.collapsed[groupName] == collapse {
 		return
 	}
-	if collapse {
-		a.collapsed[groupName] = true
-	} else {
-		delete(a.collapsed, groupName)
-	}
+	a.collapsed[groupName] = collapse
 	a.rebuild()
 	// 折叠/展开后把光标定位到该组行，避免指向被隐藏的服务器行。
 	for i, r := range a.rows {
