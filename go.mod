@@ -8,7 +8,6 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/mattn/go-runewidth v0.0.19
 	github.com/pkg/sftp v1.13.13
-	github.com/schollz/progressbar/v3 v3.19.1
 	github.com/zalando/go-keyring v0.2.9
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
@@ -35,7 +34,6 @@ require (
 	github.com/lucasb-eyer/go-colorful v1.3.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mattn/go-localereader v0.0.1 // indirect
-	github.com/mitchellh/colorstring v0.0.0-20190213212951-d06e56a500db // indirect
 	github.com/muesli/ansi v0.0.0-20230316100256-276c6243b2f6 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/muesli/termenv v0.16.0 // indirect
