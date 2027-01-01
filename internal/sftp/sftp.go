@@ -38,6 +38,16 @@ func (c *Client) Close() error {
 	return c.sc.Close()
 }
 
+// Getwd 返回远程工作目录（通常为登录用户家目录）。
+func (c *Client) Getwd() (string, error) {
+	return c.sc.Getwd()
+}
+
+// ReadDir 读取远程目录条目。
+func (c *Client) ReadDir(absPath string) ([]os.FileInfo, error) {
+	return c.sc.ReadDir(absPath)
+}
+
 // ResolveRemotePath 将远程路径解析为绝对 POSIX 路径：
 // 绝对路径直接 Clean；相对路径基于 Getwd() 拼接；不自动展开 ~。
 func (c *Client) ResolveRemotePath(p string) (string, error) {

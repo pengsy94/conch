@@ -40,6 +40,7 @@ type App struct {
 
 	status   string
 	selected *store.Server
+	filesReq *store.Server
 }
 
 // New 创建 TUI 模型并从数据库加载服务器。
@@ -235,8 +236,19 @@ func (a *App) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.moveCurrentRow(1)
 	case "K":
 		a.moveCurrentRow(-1)
-	case "f", "u", "g":
-		a.status = "该功能将在后续里程碑（M2/M3）提供"
+	case "f":
+		row, ok := a.currentRow()
+		if !ok {
+			return a, nil
+		}
+		if row.Kind != RowKindServer {
+			a.status = "请将光标移到服务器行再按 f"
+			return a, nil
+		}
+		a.filesReq = row.Server
+		return a, tea.Quit
+	case "u", "g":
+		a.status = "请在服务器行按 f 进入文件管理器后使用 u/d 传输"
 	}
 	return a, nil
 }
@@ -559,19 +571,25 @@ func (a *App) updateDeleteConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-// Run 启动 TUI 列表；用户选择服务器回车登录时返回该服务器，正常退出返回 nil。
-func Run(db *store.DB) (*store.Server, error) {
+// Result 是列表页退出时的动作：登录会话或打开文件管理器。
+type Result struct {
+	Login *store.Server
+	Files *store.Server
+}
+
+// Run 启动 TUI 列表；用户选择服务器回车登录或按 f 打开文件管理器时返回动作，正常退出返回零值。
+func Run(db *store.DB) (Result, error) {
 	app, err := New(db)
 	if err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	program := tea.NewProgram(app, tea.WithAltScreen())
 	final, err := program.Run()
 	if err != nil {
-		return nil, fmt.Errorf("TUI 运行失败: %w", err)
+		return Result{}, fmt.Errorf("TUI 运行失败: %w", err)
 	}
 	if m, ok := final.(*App); ok {
-		return m.selected, nil
+		return Result{Login: m.selected, Files: m.filesReq}, nil
 	}
-	return nil, nil
+	return Result{}, nil
 }

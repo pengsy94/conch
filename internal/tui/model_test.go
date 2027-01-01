@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -450,6 +451,33 @@ func TestReorderDisabledWhileFiltered(t *testing.T) {
 	}
 	if got := listOrderInTUI(t, db); !equalStrings(got, []string{"g/s1", "g/s2"}) {
 		t.Fatalf("过滤状态下顺序不应变化: %v", got)
+	}
+}
+
+func TestListOpenFileManagerKey(t *testing.T) {
+	app, db := newTestApp(t)
+	mustAddServer(t, db, &store.Server{Name: "web", GroupName: "", Host: "h", Port: 22, Username: "u"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	// 组行上按 f 应提示移到服务器行
+	app.cursor = 0
+	_, cmd := app.Update(runeKey("f"))
+	if cmd != nil || app.filesReq != nil || !strings.Contains(app.status, "服务器行") {
+		t.Fatalf("组行按 f 不应打开文件管理器: cmd=%v req=%v status=%q", cmd, app.filesReq, app.status)
+	}
+	// 服务器行上按 f 请求打开文件管理器
+	app.cursor = 1
+	_, cmd = app.Update(runeKey("f"))
+	if cmd == nil || app.filesReq == nil || app.filesReq.Name != "web" {
+		t.Fatalf("服务器行按 f 应打开文件管理器: cmd=%v req=%v", cmd, app.filesReq)
+	}
+	// u/g 在列表页仅提示，不直接传输
+	app.filesReq = nil
+	app.cursor = 1
+	_, cmd = app.Update(runeKey("u"))
+	if cmd != nil || app.filesReq != nil || !strings.Contains(app.status, "文件管理器") {
+		t.Fatalf("列表页 u 应仅提示进入文件管理器: cmd=%v status=%q", cmd, app.status)
 	}
 }
 

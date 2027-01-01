@@ -15,6 +15,7 @@ import (
 	"text/tabwriter"
 
 	"conch/internal/crypto"
+	sftpx "conch/internal/sftp"
 	"conch/internal/sshx"
 	"conch/internal/store"
 	"conch/internal/term"
@@ -279,23 +280,56 @@ func runTUI() error {
 	defer func() { _ = db.Close() }()
 
 	for {
-		selected, err := tui.Run(db)
+		result, err := tui.Run(db)
 		if err != nil {
 			return err
 		}
-		if selected == nil {
+		switch {
+		case result.Login != nil:
+			srv := result.Login
+			fmt.Printf("正在连接 %s（%s@%s:%d）...\n", srv.Name, srv.Username, srv.Host, srv.Port)
+			if err := LoginServer(db, srv); err != nil {
+				fmt.Fprintln(os.Stderr, "登录失败:", err)
+				if !waitEnter("按回车返回服务器列表...") {
+					return nil
+				}
+			}
+		case result.Files != nil:
+			srv := result.Files
+			fmt.Printf("正在连接 %s（%s@%s:%d）...\n", srv.Name, srv.Username, srv.Host, srv.Port)
+			if err := openFileManager(db, srv); err != nil {
+				fmt.Fprintln(os.Stderr, "文件管理器错误:", err)
+				if !waitEnter("按回车返回服务器列表...") {
+					return nil
+				}
+			}
+		default:
 			return nil
 		}
-		fmt.Printf("正在连接 %s（%s@%s:%d）...\n", selected.Name, selected.Username, selected.Host, selected.Port)
-		if err := LoginServer(db, selected); err != nil {
-			fmt.Fprintln(os.Stderr, "登录失败:", err)
-			fmt.Fprint(os.Stderr, "按回车返回服务器列表...")
-			reader := bufio.NewReader(os.Stdin)
-			if _, readErr := reader.ReadString('\n'); readErr != nil {
-				return nil
-			}
-		}
 	}
+}
+
+func waitEnter(prompt string) bool {
+	fmt.Fprint(os.Stderr, prompt)
+	reader := bufio.NewReader(os.Stdin)
+	_, err := reader.ReadString('\n')
+	return err == nil
+}
+
+func openFileManager(db *store.DB, srv *store.Server) error {
+	client, err := connectServer(db, srv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = client.Close() }()
+
+	sc, err := sftpx.New(client.Client)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sc.Close() }()
+
+	return tui.RunFiles(srv, sc)
 }
 
 // connectServer 解密密码、完成认证与主机密钥校验，返回可复用的 SSH 客户端。
