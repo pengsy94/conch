@@ -11,17 +11,27 @@ import (
 )
 
 var (
-	styleTitle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	styleMuted       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	styleGroup       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("237"))
-	styleCursor      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("24"))
-	styleCursorGroup = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14")).Background(lipgloss.Color("25"))
+	styleTitle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("75"))
+	styleMuted       = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	styleDim         = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
+	styleHeader      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("245"))
+	styleGroupIcon   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("114"))
+	styleGroupName   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("114"))
+	styleGroupCount  = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	styleCursorBar   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("75")).Background(lipgloss.Color("236"))
+	styleCursor      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Background(lipgloss.Color("236"))
+	styleCursorGroup = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("114")).Background(lipgloss.Color("237"))
 	styleFilter      = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	styleSearch      = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)
-	styleStatus      = lipgloss.NewStyle().Foreground(lipgloss.Color("7")).Background(lipgloss.Color("236"))
+	styleStatus      = lipgloss.NewStyle().Foreground(lipgloss.Color("250")).Background(lipgloss.Color("235"))
 	styleError       = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
-	styleFocus       = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+	styleFocus       = lipgloss.NewStyle().Foreground(lipgloss.Color("75")).Bold(true)
 	styleDialog      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
+
+	styleCellName = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("252"))
+	styleCellHost = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
+	styleCellUser = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	styleCellNote = lipgloss.NewStyle().Foreground(lipgloss.Color("242"))
 )
 
 // fullscreenView 构造全屏 + 鼠标滚轮模式的 tea.View。
@@ -134,9 +144,15 @@ func (a *App) viewList() string {
 	layout := newColLayout(width)
 
 	lines := make([]string, 0, height)
-	title := fmt.Sprintf("conch · 海螺  服务器 %d  分组 %d", len(a.servers), countGroups(a.rows))
-	lines = append(lines, styleTitle.Render(fitDisplay(title, width)))
-	lines = append(lines, styleMuted.Render(fitDisplay(a.columnHeader(layout), width)))
+	left := " conch · 海螺"
+	right := fmt.Sprintf("%d 台服务器 · %d 个分组 ", len(a.servers), countGroups(a.rows))
+	gap := width - runewidth.StringWidth(left) - runewidth.StringWidth(right)
+	if gap >= 1 {
+		lines = append(lines, styleTitle.Render(left)+strings.Repeat(" ", gap)+styleMuted.Render(right))
+	} else {
+		lines = append(lines, styleTitle.Render(fitDisplay(left+" "+right, width)))
+	}
+	lines = append(lines, styleHeader.Render(fitDisplay(a.columnHeader(layout), width)))
 
 	switch {
 	case a.mode == modeSearch:
@@ -144,7 +160,7 @@ func (a *App) viewList() string {
 	case a.filter != "":
 		lines = append(lines, styleFilter.Render(fitDisplay(fmt.Sprintf("过滤: %s（Esc 清空）", a.filter), width)))
 	default:
-		lines = append(lines, styleMuted.Render(fitDisplay("按 / 实时搜索", width)))
+		lines = append(lines, styleDim.Render(strings.Repeat("─", width)))
 	}
 
 	listHeight := a.visibleHeight()
@@ -206,50 +222,75 @@ func (a *App) columnHeader(layout colLayout) string {
 
 func (a *App) renderRow(index int, layout colLayout, width int) string {
 	row := a.rows[index]
-	prefix := "  "
-	if index == a.cursor {
-		prefix = "> "
-	}
-	var plain string
+	selected := index == a.cursor
 	if row.Kind == RowKindGroup {
-		icon := "▾"
-		if row.Group.Collapsed {
-			icon = "▸"
-		}
-		name := row.Group.Name
-		if name == "" {
-			name = "未分组"
-		}
-		plain = fmt.Sprintf("%s%s %s (%d)", prefix, icon, sanitizeCell(name), row.Group.Count)
-	} else {
-		s := row.Server
-		password := "-"
-		if len(s.Password) > 0 {
-			password = "******"
-		}
-		cols := []string{
-			padDisplay(sanitizeCell(s.Name), layout.nameW),
-			padDisplay(sanitizeCell(s.Host), layout.hostW),
-			padDisplay(strconv.Itoa(s.Port), portColWidth),
-			padDisplay(sanitizeCell(s.Username), layout.userW),
-			padDisplay(password, pwdColWidth),
-		}
-		plain = prefix + serverIndent + strings.Join(cols, "  ")
-		if layout.showNote {
-			plain += "  " + padDisplay(sanitizeCell(s.Note), layout.noteW)
-		}
+		return renderGroupRow(row, selected, width)
 	}
-	plain = fitDisplay(plain, width)
+	return renderServerRow(row, layout, selected, width)
+}
 
-	if index == a.cursor {
-		full := padDisplay(plain, width)
-		if row.Kind == RowKindGroup {
-			return styleCursorGroup.Render(full)
-		}
-		return styleCursor.Render(full)
+func renderGroupRow(row Row, selected bool, width int) string {
+	icon := "▾"
+	if row.Group.Collapsed {
+		icon = "▸"
 	}
-	if row.Kind == RowKindGroup {
-		return styleGroup.Render(padDisplay(plain, width))
+	name := displayGroup(row.Group.Name)
+	name = sanitizeCell(name)
+	count := fmt.Sprintf("  %d", row.Group.Count)
+	if selected {
+		plain := fitDisplay("▍ "+icon+" "+name+count, width)
+		return styleCursorGroup.Render(padDisplay(plain, width))
+	}
+	avail := width - 2
+	nameMax := avail - 2 - runewidth.StringWidth(count)
+	if nameMax < 1 {
+		nameMax = 1
+	}
+	name = truncateDisplay(name, nameMax)
+	return "  " + styleGroupIcon.Render(icon) + " " +
+		styleGroupName.Render(name) + styleGroupCount.Render(count)
+}
+
+func renderServerRow(row Row, layout colLayout, selected bool, width int) string {
+	s := row.Server
+	password := "-"
+	if len(s.Password) > 0 {
+		password = "******"
+	}
+	name := sanitizeCell(s.Name)
+	host := sanitizeCell(s.Host)
+	user := sanitizeCell(s.Username)
+	note := sanitizeCell(s.Note)
+
+	nameCell := padDisplay(name, layout.nameW)
+	hostCell := padDisplay(host, layout.hostW)
+	portCell := padDisplay(strconv.Itoa(s.Port), portColWidth)
+	userCell := padDisplay(user, layout.userW)
+	pwdCell := padDisplay(password, pwdColWidth)
+
+	if selected {
+		body := serverIndent + strings.Join([]string{nameCell, hostCell, portCell, userCell, pwdCell}, "  ")
+		if layout.showNote {
+			body += "  " + padDisplay(note, layout.noteW)
+		}
+		bodyW := width - 2
+		if bodyW < 0 {
+			bodyW = 0
+		}
+		body = padDisplay(fitDisplay(body, bodyW), bodyW)
+		return styleCursorBar.Render("▍ ") + styleCursor.Render(body)
+	}
+
+	styled := []string{
+		styleCellName.Render(nameCell),
+		styleCellHost.Render(hostCell),
+		styleMuted.Render(portCell),
+		styleCellUser.Render(userCell),
+		styleMuted.Render(pwdCell),
+	}
+	plain := "  " + serverIndent + strings.Join(styled, "  ")
+	if layout.showNote {
+		plain += "  " + styleCellNote.Render(padDisplay(note, layout.noteW))
 	}
 	return plain
 }
