@@ -81,6 +81,30 @@ func TestViewNarrowHidesNoteAndMasksPassword(t *testing.T) {
 	}
 }
 
+func TestViewRowWidthsWithinTerminal(t *testing.T) {
+	app, db := newTestApp(t)
+	group := "prod-中文分组名称"
+	mustAddServer(t, db, &store.Server{Name: "web-中文测试服务器名称", GroupName: group, Host: "10.0.0.1", Port: 22, Username: "root", Note: "备注内容"})
+	mustAddServer(t, db, &store.Server{Name: "db", GroupName: group, Host: "10.0.0.2", Port: 22, Username: "root"})
+	if err := app.reload(); err != nil {
+		t.Fatal(err)
+	}
+	app.collapsed[group] = false
+	app.rebuild()
+	for _, width := range []int{20, 30, 50, 80, 120} {
+		app.width, app.height = width, 24
+		for _, cursor := range []int{0, 1} {
+			app.cursor = cursor
+			view := app.View().Content
+			for _, line := range strings.Split(view, "\n") {
+				if w := ansi.StringWidth(line); w > width {
+					t.Fatalf("width=%d cursor=%d 行宽 %d 超限: %q", width, cursor, w, line)
+				}
+			}
+		}
+	}
+}
+
 func TestViewGroupAndServerHierarchy(t *testing.T) {
 	app, db := newTestApp(t)
 	mustAddServer(t, db, &store.Server{Name: "web", GroupName: "prod", Host: "10.0.0.1", Port: 22, Username: "root"})

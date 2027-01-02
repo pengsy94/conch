@@ -19,7 +19,8 @@ var (
 	styleGroupName   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("114"))
 	styleGroupCount  = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
 	styleCursorBar   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("75")).Background(lipgloss.Color("236"))
-	styleCursor      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Background(lipgloss.Color("236"))
+	styleRowCursor   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Background(lipgloss.Color("236"))
+	styleCursor      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("24"))
 	styleCursorGroup = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("114")).Background(lipgloss.Color("237"))
 	styleFilter      = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	styleSearch      = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)
@@ -144,8 +145,17 @@ func (a *App) viewList() string {
 	layout := newColLayout(width)
 
 	lines := make([]string, 0, height)
+	serverCount := len(a.servers)
+	if a.filter != "" {
+		serverCount = 0
+		for _, r := range a.rows {
+			if r.Kind == RowKindServer {
+				serverCount++
+			}
+		}
+	}
 	left := " conch · 海螺"
-	right := fmt.Sprintf("%d 台服务器 · %d 个分组 ", len(a.servers), countGroups(a.rows))
+	right := fmt.Sprintf("%d 台服务器 · %d 个分组 ", serverCount, countGroups(a.rows))
 	gap := width - runewidth.StringWidth(left) - runewidth.StringWidth(right)
 	if gap >= 1 {
 		lines = append(lines, styleTitle.Render(left)+strings.Repeat(" ", gap)+styleMuted.Render(right))
@@ -241,22 +251,23 @@ func renderGroupRow(row Row, selected bool, width int) string {
 		plain := fitDisplay("▍ "+icon+" "+name+count, width)
 		return styleCursorGroup.Render(padDisplay(plain, width))
 	}
-	avail := width - 2
-	nameMax := avail - 2 - runewidth.StringWidth(count)
-	if nameMax < 1 {
-		nameMax = 1
+	avail := width - 4
+	if avail < 0 {
+		avail = 0
 	}
+	count = truncateDisplay(count, avail)
+	nameMax := avail - runewidth.StringWidth(count)
 	name = truncateDisplay(name, nameMax)
+	if width < 4 {
+		return fitDisplay("  "+icon+" "+name+count, width)
+	}
 	return "  " + styleGroupIcon.Render(icon) + " " +
 		styleGroupName.Render(name) + styleGroupCount.Render(count)
 }
 
 func renderServerRow(row Row, layout colLayout, selected bool, width int) string {
 	s := row.Server
-	password := "-"
-	if len(s.Password) > 0 {
-		password = "******"
-	}
+	password := "******"
 	name := sanitizeCell(s.Name)
 	host := sanitizeCell(s.Host)
 	user := sanitizeCell(s.Username)
@@ -278,7 +289,7 @@ func renderServerRow(row Row, layout colLayout, selected bool, width int) string
 			bodyW = 0
 		}
 		body = padDisplay(fitDisplay(body, bodyW), bodyW)
-		return styleCursorBar.Render("▍ ") + styleCursor.Render(body)
+		return styleCursorBar.Render("▍ ") + styleRowCursor.Render(body)
 	}
 
 	styled := []string{
@@ -288,11 +299,15 @@ func renderServerRow(row Row, layout colLayout, selected bool, width int) string
 		styleCellUser.Render(userCell),
 		styleMuted.Render(pwdCell),
 	}
-	plain := "  " + serverIndent + strings.Join(styled, "  ")
+	unstyled := "  " + serverIndent + strings.Join([]string{nameCell, hostCell, portCell, userCell, pwdCell}, "  ")
 	if layout.showNote {
-		plain += "  " + styleCellNote.Render(padDisplay(note, layout.noteW))
+		styled = append(styled, styleCellNote.Render(padDisplay(note, layout.noteW)))
+		unstyled += "  " + padDisplay(note, layout.noteW)
 	}
-	return plain
+	if runewidth.StringWidth(unstyled) > width {
+		return fitDisplay(unstyled, width)
+	}
+	return "  " + serverIndent + strings.Join(styled, "  ")
 }
 
 func (a *App) footerText() string {
