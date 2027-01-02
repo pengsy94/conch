@@ -11,7 +11,7 @@
 | 下载 Release 安装包 | 日常使用（推荐） | 下载即用，不需要装 Go 工具链 |
 | 从源码构建 | 开发者 / 想从源码装 | 需要 Go 1.27+，`CGO_ENABLED=0` |
 
-下文以当前版本 `v0.1.1` 为例；以后新版本把命令里的 `v0.1.1` 换成最新版本号即可。所有 Release 和安装包在：
+下文以当前版本 `v0.1.5` 为例；以后新版本把命令里的 `v0.1.5` 换成最新版本号即可。所有 Release 和安装包在：
 <https://github.com/pengsy94/conch/releases>
 
 每个版本附带 4 个附件：
@@ -37,7 +37,7 @@ uname -m
 下文用 `ARCH` 变量承接：
 
 ```bash
-VER=v0.1.1
+VER=v0.1.5
 ARCH=amd64        # Apple Silicon 机器改成 arm64
 ```
 
@@ -51,7 +51,7 @@ curl -fL -o SHA256SUMS "${BASE}/SHA256SUMS"
 grep "darwin_${ARCH}" SHA256SUMS | shasum -a 256 -c -
 ```
 
-校验通过会输出 `conch_v0.1.1_darwin_xxx.tar.gz: OK`；不是 `OK` 就重新下载，不要安装。
+校验通过会输出 `conch_v0.1.5_darwin_xxx.tar.gz: OK`；不是 `OK` 就重新下载，不要安装。
 
 ### 3. 解压并放进 PATH
 
@@ -96,7 +96,7 @@ sudo install -m 0755 "conch_${VER}_darwin_${ARCH}/conch" /usr/local/bin/conch
 
 ```bash
 which conch        # 应输出 ~/.local/bin/conch 或 /usr/local/bin/conch
-conch version      # 应输出 conch v0.1.1 (构建时间)
+conch version      # 应输出 conch v0.1.5 (构建时间)
 conch help         # 应输出用法与按键说明
 ```
 
@@ -109,7 +109,7 @@ conch help         # 应输出用法与按键说明
 在 PowerShell 中执行（当前为用户目录，可在任意目录执行）：
 
 ```powershell
-$VER = "v0.1.1"
+$VER = "v0.1.5"
 $BASE = "https://github.com/pengsy94/conch/releases/download/$VER"
 Invoke-WebRequest -Uri "$BASE/conch_${VER}_windows_amd64.zip" -OutFile "conch_${VER}_windows_amd64.zip"
 Invoke-WebRequest -Uri "$BASE/SHA256SUMS" -OutFile "SHA256SUMS"
@@ -140,7 +140,7 @@ if ($userPath -notlike "*$dir*") {
 
 ```powershell
 where.exe conch    # 应输出 ...\AppData\Local\Programs\conch\conch.exe
-conch version      # 应输出 conch v0.1.1 (构建时间)
+conch version      # 应输出 conch v0.1.5 (构建时间)
 ```
 
 > 安装目录保持普通用户可写，`conch update` 才能原地替换 `conch.exe`。Windows 上替换时会把旧文件改名为 `conch.exe.old`，新版本下次启动时自动清理。
@@ -170,7 +170,7 @@ go build -o conch.exe ./cmd/conch
 
 随后按“Windows 安装”第 2 步把 `conch.exe` 复制到 PATH 目录即可。
 
-说明：直接 `go build` 得到的是 `dev` 版本，会跳过启动时的**自动**更新检查；`make build` 会注入形如 `v0.1.1` 的版本号，自动更新检查才会生效。但手动执行的 `conch update` 不受版本号限制，源码构建的 `conch` 同样可以直接在线升级（见「六、升级」）。
+说明：直接 `go build` 得到的是 `dev` 版本，会跳过启动时的**自动**更新检查；`make build` 会注入形如 `v0.1.5` 的版本号，自动更新检查才会生效。但手动执行的 `conch update` 不受版本号限制，源码构建的 `conch` 同样可以直接在线升级（见「六、升级」）。
 
 ---
 
@@ -253,6 +253,8 @@ conch help                       # 显示帮助
 conch update        # 交互式确认
 conch update -y     # 非交互直接升级
 ```
+
+交互式执行时，发现新版本会用 `←/→` 或 `↑/↓` 在 `y` / `n` 之间切换（默认选中 `y`），按 `Enter` 确认，按 `Esc` 或 `Ctrl+C` 取消；不需要手动输入字母。
 
 升级流程：下载当前平台安装包与 `SHA256SUMS` → 强制校验 SHA-256 → 校验通过才替换当前可执行文件；任何一步失败都不会动旧版本。升级需要：
 
