@@ -120,14 +120,12 @@ func runUpdate(args []string) error {
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
 			return errors.New("非交互环境请使用 conch update -y")
 		}
-		fmt.Print("是否现在升级？[y/N]: ")
-		reader := bufio.NewReader(os.Stdin)
-		line, err := reader.ReadString('\n')
-		if err != nil && len(line) == 0 {
-			return errors.New("已取消升级")
+		upgrade, err := runUpgradePrompt()
+		if err != nil {
+			return fmt.Errorf("选择升级操作失败: %w", err)
 		}
-		ans := strings.ToLower(strings.TrimSpace(line))
-		if ans != "y" && ans != "yes" {
+		fmt.Println()
+		if !upgrade {
 			fmt.Println("已取消升级。")
 			return nil
 		}
