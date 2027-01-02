@@ -179,6 +179,33 @@ func connectServer(db *store.DB, srv *store.Server) (*sshx.Client, error) {
 			return sshx.ReadConfirm(os.Stdin, os.Stderr, addr, keyType, fingerprint)
 		}),
 	}
+	return dialWithHostKeyReset(db, cfg)
+}
+
+// dialWithHostKeyReset 建立连接；遇到主机密钥变更时经二次确认后更新本地指纹并重试一次。
+func dialWithHostKeyReset(db *store.DB, cfg sshx.Config) (*sshx.Client, error) {
+	client, err := sshx.Dial(context.Background(), cfg)
+	if err == nil {
+		return client, nil
+	}
+	var mismatch *sshx.HostKeyMismatchError
+	if !errors.As(err, &mismatch) {
+		return nil, err
+	}
+	ok, confirmErr := sshx.ConfirmHostKeyReset(os.Stdin, os.Stderr, mismatch)
+	if confirmErr != nil {
+		return nil, fmt.Errorf("确认主机密钥更新失败: %w", confirmErr)
+	}
+	if !ok {
+		return nil, err
+	}
+	if err := db.SaveKnownHost(store.KnownHost{
+		Addr:      mismatch.Addr,
+		KeyType:   mismatch.NewKeyType,
+		PublicKey: mismatch.NewPublicKey,
+	}); err != nil {
+		return nil, fmt.Errorf("更新主机密钥失败: %w", err)
+	}
 	return sshx.Dial(context.Background(), cfg)
 }
 

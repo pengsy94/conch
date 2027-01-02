@@ -582,20 +582,83 @@ func TestMigrateV2ToV3(t *testing.T) {
 	}
 }
 
+func TestMigrateV3ToV4(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conch.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(schemaV1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(migrationV2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(migrationV3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO known_hosts (addr, key_type, public_key) VALUES ('1.2.3.4:22', 'ssh-ed25519', 'pub-old')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA user_version = 3`); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open v3 db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	got, ok, err := db.GetKnownHost("1.2.3.4:22", "ssh-ed25519")
+	if err != nil || !ok || string(got.PublicKey) != "pub-old" {
+		t.Fatalf("旧 known_hosts 记录应保留: ok=%v err=%v got=%+v", ok, err, got)
+	}
+	// 新主键按 addr + key_type：同地址可存多种密钥类型
+	if err := db.SaveKnownHost(KnownHost{Addr: "1.2.3.4:22", KeyType: "ssh-rsa", PublicKey: []byte("pub-rsa")}); err != nil {
+		t.Fatalf("保存新密钥类型: %v", err)
+	}
+	if _, ok, err := db.GetKnownHost("1.2.3.4:22", "ssh-rsa"); err != nil || !ok {
+		t.Fatalf("新密钥类型应可读取: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := db.GetKnownHost("1.2.3.4:22", "ssh-ed25519"); string(got.PublicKey) != "pub-old" {
+		t.Fatalf("原有密钥类型不应被覆盖: %+v", got)
+	}
+}
+
 func TestKnownHosts(t *testing.T) {
 	db := openTestDB(t)
-	if _, ok, err := db.GetKnownHost("1.2.3.4:22"); err != nil || ok {
+	if _, ok, err := db.GetKnownHost("1.2.3.4:22", "ssh-ed25519"); err != nil || ok {
 		t.Fatalf("初始应不存在: ok=%v err=%v", ok, err)
 	}
 	kh := KnownHost{Addr: "1.2.3.4:22", KeyType: "ssh-ed25519", PublicKey: []byte("pub")}
 	if err := db.SaveKnownHost(kh); err != nil {
 		t.Fatalf("SaveKnownHost: %v", err)
 	}
-	got, ok, err := db.GetKnownHost("1.2.3.4:22")
+	got, ok, err := db.GetKnownHost("1.2.3.4:22", "ssh-ed25519")
 	if err != nil || !ok {
 		t.Fatalf("GetKnownHost: ok=%v err=%v", ok, err)
 	}
 	if got.KeyType != kh.KeyType || !bytes.Equal(got.PublicKey, kh.PublicKey) || got.AddedAt == "" {
 		t.Fatalf("读取结果不符: %+v", got)
+	}
+	// 同地址不同密钥类型互不影响
+	rsa := KnownHost{Addr: "1.2.3.4:22", KeyType: "ssh-rsa", PublicKey: []byte("pub-rsa")}
+	if err := db.SaveKnownHost(rsa); err != nil {
+		t.Fatalf("SaveKnownHost rsa: %v", err)
+	}
+	if got, ok, err := db.GetKnownHost("1.2.3.4:22", "ssh-rsa"); err != nil || !ok || !bytes.Equal(got.PublicKey, rsa.PublicKey) {
+		t.Fatalf("应按密钥类型读取: ok=%v err=%v got=%+v", ok, err, got)
+	}
+	if got, ok, err := db.GetKnownHost("1.2.3.4:22", "ssh-ed25519"); err != nil || !ok || !bytes.Equal(got.PublicKey, kh.PublicKey) {
+		t.Fatalf("不同密钥类型不应互相覆盖: ok=%v err=%v got=%+v", ok, err, got)
+	}
+	// 同 addr + key_type 应更新公钥
+	updated := KnownHost{Addr: "1.2.3.4:22", KeyType: "ssh-ed25519", PublicKey: []byte("pub-new")}
+	if err := db.SaveKnownHost(updated); err != nil {
+		t.Fatalf("SaveKnownHost updated: %v", err)
+	}
+	if got, ok, err := db.GetKnownHost("1.2.3.4:22", "ssh-ed25519"); err != nil || !ok || !bytes.Equal(got.PublicKey, updated.PublicKey) {
+		t.Fatalf("同类型应覆盖更新: ok=%v err=%v got=%+v", ok, err, got)
 	}
 }

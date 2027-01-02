@@ -23,7 +23,7 @@ const (
 	MaxNoteLen     = 255
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 var (
 	ErrNotFound      = errors.New("记录不存在")
@@ -139,6 +139,11 @@ func migrate(db *sql.DB) error {
 			return fmt.Errorf("迁移数据库结构到 v3 失败: %w", err)
 		}
 	}
+	if version < 4 {
+		if _, err := tx.Exec(migrationV4); err != nil {
+			return fmt.Errorf("迁移数据库结构到 v4 失败: %w", err)
+		}
+	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("写入数据库版本失败: %w", err)
 	}
@@ -158,6 +163,20 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+`
+
+const migrationV4 = `
+CREATE TABLE known_hosts_v4 (
+  addr       TEXT NOT NULL,
+  key_type   TEXT NOT NULL,
+  public_key BLOB NOT NULL,
+  added_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (addr, key_type)
+);
+INSERT INTO known_hosts_v4 (addr, key_type, public_key, added_at)
+  SELECT addr, key_type, public_key, added_at FROM known_hosts;
+DROP TABLE known_hosts;
+ALTER TABLE known_hosts_v4 RENAME TO known_hosts;
 `
 
 const schemaV1 = `
@@ -689,11 +708,11 @@ func (d *DB) DeleteServerByName(name string) error {
 	return nil
 }
 
-// GetKnownHost 查询主机密钥；不存在时返回 false。
-func (d *DB) GetKnownHost(addr string) (KnownHost, bool, error) {
+// GetKnownHost 按 host:port 与密钥类型查询主机密钥；不存在时返回 false。
+func (d *DB) GetKnownHost(addr, keyType string) (KnownHost, bool, error) {
 	var kh KnownHost
 	err := d.db.QueryRow(
-		`SELECT addr, key_type, public_key, added_at FROM known_hosts WHERE addr = ?`, addr,
+		`SELECT addr, key_type, public_key, added_at FROM known_hosts WHERE addr = ? AND key_type = ?`, addr, keyType,
 	).Scan(&kh.Addr, &kh.KeyType, &kh.PublicKey, &kh.AddedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return KnownHost{}, false, nil
@@ -704,13 +723,12 @@ func (d *DB) GetKnownHost(addr string) (KnownHost, bool, error) {
 	return kh, true, nil
 }
 
-// SaveKnownHost 写入或更新主机密钥。
+// SaveKnownHost 按 addr + key_type 写入或更新主机密钥。
 func (d *DB) SaveKnownHost(kh KnownHost) error {
 	_, err := d.db.Exec(
 		`INSERT INTO known_hosts (addr, key_type, public_key) VALUES (?, ?, ?)
-		 ON CONFLICT(addr) DO UPDATE SET key_type = excluded.key_type,
-		                                 public_key = excluded.public_key,
-		                                 added_at = datetime('now')`,
+		 ON CONFLICT(addr, key_type) DO UPDATE SET public_key = excluded.public_key,
+		                                           added_at = datetime('now')`,
 		kh.Addr, kh.KeyType, kh.PublicKey,
 	)
 	if err != nil {
